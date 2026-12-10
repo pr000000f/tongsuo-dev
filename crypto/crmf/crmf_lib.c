@@ -685,8 +685,8 @@ EVP_PKEY *OSSL_CRMF_ENCRYPTEDKEY_get1_pkey(const OSSL_CRMF_ENCRYPTEDKEY *encrypt
     BIO *bio = NULL;
     CMS_SignedData *sd = NULL;
     BIO *pkey_bio = NULL;
-    int purpose_id, bak_purpose_id;
-    X509_VERIFY_PARAM *vpm;
+    X509_STORE *local_ts = NULL;
+    int purpose_id;
 #endif
     EVP_PKEY *ret = NULL;
 
@@ -728,23 +728,25 @@ EVP_PKEY *OSSL_CRMF_ENCRYPTEDKEY_get1_pkey(const OSSL_CRMF_ENCRYPTEDKEY *encrypt
                               LN_cmKGA, SN_cmKGA, NULL))
             goto end;
     }
-    if ((vpm = X509_STORE_get0_param(ts)) == NULL)
-        goto end;
 
-    /* temporarily override X509_PURPOSE_SMIME_SIGN: */
-    bak_purpose_id = X509_VERIFY_PARAM_get_purpose(vpm);
-    if (!X509_STORE_set_purpose(ts, purpose_id)) {
+    /*
+     * CMS_verify() applies X509_PURPOSE_SMIME_SIGN unless the store
+     * already has a purpose. Set cmKGA on a private copy so the
+     * caller's store stays unchanged for other threads.
+     * X509_STORE_copy() duplicates cached certs, CRLs, verify params
+     * and callbacks. hash_dir directory paths are not copied.
+     */
+    if ((local_ts = X509_STORE_new()) == NULL)
+        goto end;
+    if (!X509_STORE_copy(local_ts, ts))
+        goto end;
+    if (!X509_STORE_set_purpose(local_ts, purpose_id)) {
         ERR_raise(ERR_LIB_CRMF, CRMF_R_ERROR_SETTING_PURPOSE);
         goto end;
     }
 
-    pkey_bio = CMS_SignedData_verify(sd, NULL, NULL /* scerts */, ts,
+    pkey_bio = CMS_SignedData_verify(sd, NULL, NULL /* scerts */, local_ts,
                                      extra, NULL, 0, libctx, propq);
-
-    if (!X509_STORE_set_purpose(ts, bak_purpose_id)) {
-        ERR_raise(ERR_LIB_CRMF, CRMF_R_ERROR_SETTING_PURPOSE);
-        goto end;
-    }
 
     if (pkey_bio == NULL) {
         ERR_raise(ERR_LIB_CRMF, CRMF_R_ERROR_VERIFYING_ENCRYPTEDKEY);
@@ -756,6 +758,7 @@ EVP_PKEY *OSSL_CRMF_ENCRYPTEDKEY_get1_pkey(const OSSL_CRMF_ENCRYPTEDKEY *encrypt
         ERR_raise(ERR_LIB_CRMF, CRMF_R_ERROR_DECODING_ENCRYPTEDKEY);
 
  end:
+    X509_STORE_free(local_ts);
     CMS_SignedData_free(sd);
     BIO_free(bio);
     BIO_free(pkey_bio);
