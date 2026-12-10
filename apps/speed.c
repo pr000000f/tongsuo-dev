@@ -1714,12 +1714,20 @@ static int SM2_encrypt_loop(void *args)
     int count;
 
     for (count = 0; COND(c[algindex][testnum]); count++) {
-        if (EVP_PKEY_encrypt(pctx, buf2, &tempargs->outlen[0], buf, (size_t)lengths[testnum])
-            <= 0) {
+        /*
+         * EVP_PKEY_encrypt() treats *outlen as the buffer capacity and
+         * overwrites it with the DER ciphertext length, which varies by a
+         * byte with the random C1 encoding. Reset the capacity each time.
+         */
+        size_t outlen = tempargs->buflen;
+
+        if (EVP_PKEY_encrypt(pctx, buf2, &outlen, buf,
+                             (size_t)lengths[testnum]) <= 0) {
             BIO_printf(bio_err, "SM2 encrypt failure\n");
             ERR_print_errors(bio_err);
             break;
         }
+        tempargs->outlen[0] = outlen;
     }
 
     return count;
@@ -3390,7 +3398,12 @@ int speed_main(int argc, char **argv)
     buflen = lengths[size_num - 1];
     if (buflen < 36)    /* size of random vector in RSA benchmark */
         buflen = 36;
-    buflen += 97;
+    /*
+     * SM2 ciphertext is the plaintext plus C1 (two 32-byte integers, each
+     * possibly with a leading 0x00), C3 and DER headers. 97 bytes is short
+     * of that overhead, so ossl_sm2_encrypt() rejects the buffer.
+     */
+    buflen += 160;
     if (INT_MAX - (MAX_MISALIGNMENT + 1) < buflen) {
         BIO_printf(bio_err, "Error: buffer size too large\n");
         goto end;
