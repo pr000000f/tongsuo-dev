@@ -325,15 +325,8 @@ static int sm2_crypt_small_buffer_test(void)
     size_t i;
     int rc;
 
-    /* SM2 curve and key from GM/T 0003.5-2012 Annex C */
-    gm_group = create_EC_group(
-         "fffffffeffffffffffffffffffffffffffffffff00000000ffffffffffffffff",
-         "fffffffeffffffffffffffffffffffffffffffff00000000fffffffffffffffc",
-         "28e9fa9e9d9f5e344d5a9e4bcf6509a7f39789f515ab8f92ddbcbd414d940e93",
-         "32c4ae2c1f1981195f9904466a39c9948fe30bbff2660be1715a4589334c74c7",
-         "bc3736a2f4f6779c59bdcee36b692153d0a9877cc62a474002df32e52139f0a0",
-         "fffffffeffffffffffffffffffffffff7203df6b21c6052b53bbf40939d54123",
-         "1");
+    /* Built-in SM2 curve; private key from GM/T 0003.5-2012 Annex C */
+    gm_group = EC_GROUP_new_by_curve_name(NID_sm2);
     if (!TEST_ptr(gm_group)
             || !TEST_true(BN_hex2bn(&priv,
                 "3945208F7B2144B13F36E38AC6D39F95889393692860B51A42FB81EF4DF7C5B8")))
