@@ -27,6 +27,7 @@
 #ifndef OPENSSL_NO_SM2
 
 # include "crypto/sm2.h"
+# include "crypto/sm2err.h"
 
 static fake_random_generate_cb get_faked_bytes;
 
@@ -299,6 +300,126 @@ static int sm2_crypt_test(void)
     return testresult;
 }
 
+/*
+ * ossl_sm2_encrypt() must not write more than the capacity passed in
+ * *ciphertext_len. A buffer one byte short of the exact DER size must be
+ * rejected with SM2_R_BUFFER_TOO_SMALL without touching the buffer; a buffer
+ * of exactly the required size must still succeed.
+ */
+static int sm2_crypt_small_buffer_test(void)
+{
+    int testresult = 0;
+    EC_GROUP *gm_group = NULL;
+    BIGNUM *priv = NULL;
+    EC_KEY *key = NULL;
+    EC_POINT *pt = NULL;
+    const char *message = "encryption standard";
+    const size_t msg_len = strlen(message);
+    /* Fixed nonce from GM/T 0003.5-2012 Annex C: makes the DER encoding
+     * (and its length) deterministic. */
+    const char *k_hex =
+        "59276E27D506861A16680F3AD9C02DCCEF3CC1FA3CDBE4CE6D54B80DEAC1BC21";
+    size_t ctext_len = 0;
+    size_t len_param = 0;
+    uint8_t *ctext = NULL;
+    size_t i;
+    int rc;
+
+    /* SM2 curve and key from GM/T 0003.5-2012 Annex C */
+    gm_group = create_EC_group(
+         "fffffffeffffffffffffffffffffffffffffffff00000000ffffffffffffffff",
+         "fffffffeffffffffffffffffffffffffffffffff00000000fffffffffffffffc",
+         "28e9fa9e9d9f5e344d5a9e4bcf6509a7f39789f515ab8f92ddbcbd414d940e93",
+         "32c4ae2c1f1981195f9904466a39c9948fe30bbff2660be1715a4589334c74c7",
+         "bc3736a2f4f6779c59bdcee36b692153d0a9877cc62a474002df32e52139f0a0",
+         "fffffffeffffffffffffffffffffffff7203df6b21c6052b53bbf40939d54123",
+         "1");
+    if (!TEST_ptr(gm_group)
+            || !TEST_true(BN_hex2bn(&priv,
+                "3945208F7B2144B13F36E38AC6D39F95889393692860B51A42FB81EF4DF7C5B8")))
+        goto done;
+
+    key = EC_KEY_new();
+    pt = EC_POINT_new(gm_group);
+    if (!TEST_ptr(key)
+            || !TEST_ptr(pt)
+            || !TEST_true(EC_KEY_set_group(key, gm_group))
+            || !TEST_true(EC_KEY_set_private_key(key, priv))
+            || !TEST_true(EC_POINT_mul(gm_group, pt, priv, NULL, NULL, NULL))
+            || !TEST_true(EC_KEY_set_public_key(key, pt))
+            || !TEST_true(ossl_sm2_ciphertext_size(key, EVP_sm3(), msg_len,
+                                                   &ctext_len))
+            || !TEST_size_t_gt(ctext_len, 1))
+        goto done;
+
+    /*
+     * First encrypt into an upper-bound-sized buffer to learn the exact
+     * DER length for this fixed nonce: the C1 INTEGERs may encode one byte
+     * shorter than the field size when the coordinate's high bit is clear.
+     */
+    ctext = OPENSSL_zalloc(ctext_len);
+    if (!TEST_ptr(ctext))
+        goto done;
+    start_fake_rand(k_hex);
+    len_param = ctext_len;
+    rc = ossl_sm2_encrypt(key, EVP_sm3(), (const uint8_t *)message, msg_len,
+                          ctext, &len_param);
+    restore_rand();
+    if (!TEST_int_eq(rc, 1) || !TEST_size_t_gt(len_param, 1))
+        goto done;
+    ctext_len = len_param;
+
+    /*
+     * Exact heap allocation one byte short of the deterministic DER size:
+     * without the capacity check the serialization writes past the end
+     * (ASan heap-buffer-overflow).
+     */
+    OPENSSL_free(ctext);
+    ctext = OPENSSL_zalloc(ctext_len - 1);
+    if (!TEST_ptr(ctext))
+        goto done;
+
+    start_fake_rand(k_hex);
+    len_param = ctext_len - 1;
+    ERR_clear_error();
+    rc = ossl_sm2_encrypt(key, EVP_sm3(), (const uint8_t *)message, msg_len,
+                          ctext, &len_param);
+    restore_rand();
+    if (!TEST_int_eq(rc, 0)
+            || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+                            SM2_R_BUFFER_TOO_SMALL)
+            || !TEST_size_t_eq(len_param, ctext_len - 1))
+        goto done;
+    /* The rejected call must not have written anything */
+    for (i = 0; i < ctext_len - 1; i++) {
+        if (!TEST_int_eq(ctext[i], 0))
+            goto done;
+    }
+    ERR_clear_error();
+
+    /* Boundary: a buffer of exactly the required size must succeed */
+    OPENSSL_free(ctext);
+    ctext = OPENSSL_zalloc(ctext_len);
+    if (!TEST_ptr(ctext))
+        goto done;
+    start_fake_rand(k_hex);
+    len_param = ctext_len;
+    rc = ossl_sm2_encrypt(key, EVP_sm3(), (const uint8_t *)message, msg_len,
+                          ctext, &len_param);
+    restore_rand();
+    if (!TEST_int_eq(rc, 1) || !TEST_size_t_eq(len_param, ctext_len))
+        goto done;
+
+    testresult = 1;
+ done:
+    BN_free(priv);
+    EC_POINT_free(pt);
+    EC_KEY_free(key);
+    EC_GROUP_free(gm_group);
+    OPENSSL_free(ctext);
+    return testresult;
+}
+
 static int test_sm2_sign(const EC_GROUP *group,
                          const char *userid,
                          const char *privkey_hex,
@@ -471,6 +592,7 @@ int setup_tests(void)
         return 0;
 
     ADD_TEST(sm2_crypt_test);
+    ADD_TEST(sm2_crypt_small_buffer_test);
     ADD_TEST(sm2_sig_test);
 #endif
     return 1;

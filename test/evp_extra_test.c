@@ -34,6 +34,7 @@
 #include <openssl/proverr.h>
 #include <openssl/rand.h>
 # include <crypto/ml_kem.h>
+#include "crypto/sm2err.h"
 #include "testutil.h"
 #include "internal/nelem.h"
 #include "internal/sizes.h"
@@ -2581,9 +2582,11 @@ static int test_EVP_SM2(void)
 
     uint8_t ciphertext[128];
     size_t ctext_len = sizeof(ciphertext);
+    size_t ctext_len_param = 0;
 
     uint8_t plaintext[8];
     size_t ptext_len = sizeof(plaintext);
+    size_t ptext_len_param = 0;
 
     uint8_t sm2_id[] = {1, 2, 3, 4, 'l', 'e', 't', 't', 'e', 'r'};
 
@@ -2713,8 +2716,15 @@ static int test_EVP_SM2(void)
         if (!TEST_true(EVP_PKEY_CTX_set_params(cctx, sparams)))
             goto done;
 
-        if (!TEST_true(EVP_PKEY_encrypt(cctx, ciphertext, &ctext_len, kMsg,
-                                        sizeof(kMsg))))
+        /*
+         * Reinitialize the capacity each iteration: EVP_PKEY_encrypt()
+         * overwrites the length with the actual ciphertext size, which
+         * varies with the leading-zero encoding of the C1 coordinates.
+         * Reusing it would trip the SM2_R_BUFFER_TOO_SMALL check.
+         */
+        ctext_len_param = ctext_len;
+        if (!TEST_true(EVP_PKEY_encrypt(cctx, ciphertext, &ctext_len_param,
+                                        kMsg, sizeof(kMsg))))
             goto done;
 
         if (!TEST_int_gt(EVP_PKEY_decrypt_init(cctx), 0))
@@ -2723,8 +2733,9 @@ static int test_EVP_SM2(void)
         if (!TEST_true(EVP_PKEY_CTX_set_params(cctx, sparams)))
             goto done;
 
-        if (!TEST_int_gt(EVP_PKEY_decrypt(cctx, plaintext, &ptext_len, ciphertext,
-                                        ctext_len), 0))
+        ptext_len_param = ptext_len;
+        if (!TEST_int_gt(EVP_PKEY_decrypt(cctx, plaintext, &ptext_len_param,
+                                        ciphertext, ctext_len_param), 0))
             goto done;
 
         if (!TEST_true(EVP_PKEY_CTX_get_params(cctx, gparams)))
@@ -2743,7 +2754,7 @@ static int test_EVP_SM2(void)
             goto done;
         }
 
-        if (!TEST_true(ptext_len == sizeof(kMsg)))
+        if (!TEST_true(ptext_len_param == sizeof(kMsg)))
             goto done;
 
         if (!TEST_true(memcmp(plaintext, kMsg, sizeof(kMsg)) == 0))
@@ -2886,6 +2897,73 @@ done:
     OPENSSL_free(ct);
     OPENSSL_free(ct_badver);
     OPENSSL_free(ct_short);
+    return ret;
+}
+
+/*
+ * EVP_PKEY_encrypt() must reject an output buffer smaller than the DER
+ * ciphertext. Callers that size the buffer with EVP_PKEY_size() (ECDSA size,
+ * ~72 bytes for SM2) get a heap overflow when encrypting e.g. a 48-byte NTLS
+ * premaster secret (~150+ bytes of ciphertext) unless the capacity passed in
+ * *outlen is checked before serialization.
+ */
+static int test_EVP_SM2_encrypt_small_buffer(void)
+{
+    int ret = 0;
+    EVP_PKEY *pkey = NULL;
+    EVP_PKEY_CTX *cctx = NULL;
+    unsigned char msg[48];
+    unsigned char *ct = NULL;
+    size_t ct_len = 0, bad_len = 0, i;
+    int pkey_size;
+
+    memset(msg, 0x42, sizeof(msg));
+
+    if (!TEST_ptr(pkey = EVP_PKEY_Q_keygen(testctx, testpropq, "SM2"))
+        || !TEST_ptr(cctx = EVP_PKEY_CTX_new_from_pkey(testctx, pkey,
+                                                       testpropq))
+        || !TEST_int_gt(EVP_PKEY_encrypt_init(cctx), 0)
+        || !TEST_int_gt(EVP_PKEY_encrypt(cctx, NULL, &ct_len, msg,
+                                         sizeof(msg)), 0))
+        goto done;
+
+    /* The mistake a caller makes: EVP_PKEY_size() is far too small for the
+     * DER-encoded SM2 ciphertext of a 48-byte message. */
+    pkey_size = EVP_PKEY_get_size(pkey);
+    if (!TEST_int_gt(pkey_size, 0)
+            || !TEST_size_t_gt(ct_len, (size_t)pkey_size))
+        goto done;
+
+    bad_len = (size_t)pkey_size;
+    if (!TEST_ptr(ct = OPENSSL_zalloc(bad_len)))
+        goto done;
+
+    ERR_clear_error();
+    if (!TEST_int_eq(EVP_PKEY_encrypt(cctx, ct, &bad_len, msg, sizeof(msg)), 0)
+            || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+                            SM2_R_BUFFER_TOO_SMALL)
+            || !TEST_size_t_eq(bad_len, (size_t)pkey_size))
+        goto done;
+    /* The rejected call must not have written anything */
+    for (i = 0; i < (size_t)pkey_size; i++) {
+        if (!TEST_int_eq(ct[i], 0))
+            goto done;
+    }
+    ERR_clear_error();
+
+    /* A correctly sized buffer still works */
+    OPENSSL_free(ct);
+    ct = NULL;
+    if (!TEST_ptr(ct = OPENSSL_malloc(ct_len))
+        || !TEST_int_gt(EVP_PKEY_encrypt(cctx, ct, &ct_len, msg,
+                                         sizeof(msg)), 0))
+        goto done;
+
+    ret = 1;
+done:
+    EVP_PKEY_CTX_free(cctx);
+    EVP_PKEY_free(pkey);
+    OPENSSL_free(ct);
     return ret;
 }
 
@@ -7945,6 +8023,7 @@ int setup_tests(void)
     ADD_TEST(test_EVP_SM2);
     ADD_TEST(test_EVP_SM2_verify);
     ADD_TEST(test_EVP_SM2_ntls_pms_implicit_rejection);
+    ADD_TEST(test_EVP_SM2_encrypt_small_buffer);
 #endif
     ADD_ALL_TESTS(test_set_get_raw_keys, OSSL_NELEM(keys));
 #ifndef OPENSSL_NO_DEPRECATED_3_0
