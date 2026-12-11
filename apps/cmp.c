@@ -925,13 +925,26 @@ static OSSL_CMP_MSG *read_write_req_resp(OSSL_CMP_CTX *ctx,
         goto err;
 
     if (req_new != NULL || prev_opt_rspin != NULL) {
-        /* need to satisfy nonce and transactionID checks by client */
+        /*
+         * Client checks compare the response with the transactionID and
+         * senderNonce stored in ctx. For -reqin, those must be the values
+         * from the request actually sent. Copying them from the response
+         * would make any historically acceptable CertRep match itself.
+         * -rspin without -reqin is an explicit saved response, so the
+         * values still come from that response.
+         */
         ASN1_OCTET_STRING *nonce;
         ASN1_OCTET_STRING *tid;
 
-        hdr = OSSL_CMP_MSG_get0_header(res);
-        nonce = OSSL_CMP_HDR_get0_recipNonce(hdr);
-        tid = OSSL_CMP_HDR_get0_transactionID(hdr);
+        if (req_new != NULL) {
+            hdr = OSSL_CMP_MSG_get0_header(req_new);
+            nonce = OSSL_CMP_HDR_get0_senderNonce(hdr);
+            tid = OSSL_CMP_HDR_get0_transactionID(hdr);
+        } else {
+            hdr = OSSL_CMP_MSG_get0_header(res);
+            nonce = OSSL_CMP_HDR_get0_recipNonce(hdr);
+            tid = OSSL_CMP_HDR_get0_transactionID(hdr);
+        }
         if (!OSSL_CMP_CTX_set1_senderNonce(ctx, nonce)
                 || !OSSL_CMP_CTX_set1_transactionID(ctx, tid)) {
             OSSL_CMP_MSG_free(res);

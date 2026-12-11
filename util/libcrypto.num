@@ -6213,3 +6213,4 @@ ZKP_RANGE_PROOF_verify                  6519	3_0_3	EXIST::FUNCTION:ZKP_GADGET
 OSSL_syslog_err                         6520	3_0_3	EXIST::FUNCTION:
 OSSL_syslog_notice                      6521	3_0_3	EXIST::FUNCTION:
 OSSL_syslog_info                        6522	3_0_3	EXIST::FUNCTION:
+OSSL_CMP_HDR_get0_senderNonce           6523	3_5_4	EXIST::FUNCTION:CMP
