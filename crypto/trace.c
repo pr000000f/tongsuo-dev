@@ -249,82 +249,84 @@ static int set_trace_data(int category, int type, BIO **channel,
                           int (*attach_cb)(int, int, const void *),
                           int (*detach_cb)(int, int, const void *))
 {
-    BIO *curr_channel = NULL;
-    char *curr_prefix = NULL;
-    char *curr_suffix = NULL;
+    BIO *old_channel = NULL;
+    char *old_prefix = NULL;
+    char *old_suffix = NULL;
+    char *new_prefix = NULL;
+    char *new_suffix = NULL;
 
     /* Ensure do_ossl_trace_init() is called once */
     if (!RUN_ONCE(&trace_inited, ossl_trace_init))
         return 0;
 
-    curr_channel = trace_channels[category].bio;
-    curr_prefix = trace_channels[category].prefix;
-    curr_suffix = trace_channels[category].suffix;
-
-    /* Make sure to run the detach callback first on all data */
-    if (prefix != NULL && curr_prefix != NULL) {
-        detach_cb(category, PREFIX, curr_prefix);
+    /*
+     * Duplicate before taking the lock. A failure here leaves the slot and
+     * *channel alone, so the caller still owns the BIO.
+     */
+    if (prefix != NULL && *prefix != NULL
+            && (new_prefix = OPENSSL_strdup(*prefix)) == NULL)
+        return 0;
+    if (suffix != NULL && *suffix != NULL
+            && (new_suffix = OPENSSL_strdup(*suffix)) == NULL) {
+        OPENSSL_free(new_prefix);
+        return 0;
     }
 
-    if (suffix != NULL && curr_suffix != NULL) {
-        detach_cb(category, SUFFIX, curr_suffix);
+    if (!CRYPTO_THREAD_write_lock(trace_lock)) {
+        OPENSSL_free(new_prefix);
+        OPENSSL_free(new_suffix);
+        return 0;
     }
 
-    if (channel != NULL && curr_channel != NULL) {
-        detach_cb(category, CHANNEL, curr_channel);
+    if (prefix != NULL) {
+        old_prefix = trace_channels[category].prefix;
+        trace_channels[category].prefix = new_prefix;
     }
 
-    /* After detach callbacks are done, clear data where appropriate */
-    if (prefix != NULL && curr_prefix != NULL) {
-        OPENSSL_free(curr_prefix);
-        trace_channels[category].prefix = NULL;
+    if (suffix != NULL) {
+        old_suffix = trace_channels[category].suffix;
+        trace_channels[category].suffix = new_suffix;
     }
 
-    if (suffix != NULL && curr_suffix != NULL) {
-        OPENSSL_free(curr_suffix);
-        trace_channels[category].suffix = NULL;
+    if (channel != NULL) {
+        old_channel = trace_channels[category].bio;
+        if (*channel != NULL) {
+            trace_channels[category].type = type;
+            trace_channels[category].bio = *channel;
+        } else {
+            trace_channels[category].type = 0;
+            trace_channels[category].bio = NULL;
+        }
     }
 
-    if (channel != NULL && curr_channel != NULL) {
-        BIO_free(curr_channel);
-        trace_channels[category].type = 0;
-        trace_channels[category].bio = NULL;
-    }
+    CRYPTO_THREAD_unlock(trace_lock);
 
-    /* Before running callbacks are done, set new data where appropriate */
-    if (prefix != NULL && *prefix != NULL) {
-        if ((curr_prefix = OPENSSL_strdup(*prefix)) == NULL)
-            return 0;
-        trace_channels[category].prefix = curr_prefix;
-    }
+    /*
+     * detach/attach emit TRACE output and re-enter OSSL_trace_begin().
+     * trace_lock is not recursive, so the callbacks and the free of the
+     * previous data run only after the new pointers are published.
+     */
+    if (old_prefix != NULL)
+        detach_cb(category, PREFIX, old_prefix);
 
-    if (suffix != NULL && *suffix != NULL) {
-        if ((curr_suffix = OPENSSL_strdup(*suffix)) == NULL)
-            return 0;
-        trace_channels[category].suffix = curr_suffix;
-    }
+    if (old_suffix != NULL)
+        detach_cb(category, SUFFIX, old_suffix);
 
-    if (channel != NULL && *channel != NULL) {
-        trace_channels[category].type = type;
-        trace_channels[category].bio = *channel;
-        /*
-         * This must not be done before setting prefix/suffix,
-         * as those may fail, and then the caller is mislead to free *channel.
-         */
-    }
+    if (old_channel != NULL)
+        detach_cb(category, CHANNEL, old_channel);
 
-    /* Finally, run the attach callback on the new data */
-    if (channel != NULL && *channel != NULL) {
+    OPENSSL_free(old_prefix);
+    OPENSSL_free(old_suffix);
+    BIO_free(old_channel);
+
+    if (channel != NULL && *channel != NULL)
         attach_cb(category, CHANNEL, *channel);
-    }
 
-    if (prefix != NULL && *prefix != NULL) {
+    if (prefix != NULL && *prefix != NULL)
         attach_cb(category, PREFIX, *prefix);
-    }
 
-    if (suffix != NULL && *suffix != NULL) {
+    if (suffix != NULL && *suffix != NULL)
         attach_cb(category, SUFFIX, *suffix);
-    }
 
     return 1;
 }
@@ -476,30 +478,34 @@ BIO *OSSL_trace_begin(int category)
     BIO *channel = NULL;
 #ifndef OPENSSL_NO_TRACE
     char *prefix = NULL;
+    int channel_type;
 
-    category = ossl_trace_get_category(category);
-    if (category < 0 || !OSSL_trace_enabled(category))
+    if (!RUN_ONCE(&trace_inited, ossl_trace_init))
+        return NULL;
+    if (!CRYPTO_THREAD_write_lock(trace_lock))
         return NULL;
 
-    channel = trace_channels[category].bio;
-    prefix = trace_channels[category].prefix;
+    category = ossl_trace_get_category(category);
+    channel = (category >= 0) ? trace_channels[category].bio : NULL;
+    if (channel == NULL) {
+        CRYPTO_THREAD_unlock(trace_lock);
+        return NULL;
+    }
 
-    if (channel != NULL) {
-        if (!CRYPTO_THREAD_write_lock(trace_lock))
-            return NULL;
-        current_channel = channel;
-        switch (trace_channels[category].type) {
-        case SIMPLE_CHANNEL:
-            if (prefix != NULL) {
-                (void)BIO_puts(channel, prefix);
-                (void)BIO_puts(channel, "\n");
-            }
-            break;
-        case CALLBACK_CHANNEL:
-            (void)BIO_ctrl(channel, OSSL_TRACE_CTRL_BEGIN,
-                           prefix == NULL ? 0 : strlen(prefix), prefix);
-            break;
+    prefix = trace_channels[category].prefix;
+    channel_type = trace_channels[category].type;
+    current_channel = channel;
+    switch (channel_type) {
+    case SIMPLE_CHANNEL:
+        if (prefix != NULL) {
+            (void)BIO_puts(channel, prefix);
+            (void)BIO_puts(channel, "\n");
         }
+        break;
+    case CALLBACK_CHANNEL:
+        (void)BIO_ctrl(channel, OSSL_TRACE_CTRL_BEGIN,
+                       prefix == NULL ? 0 : strlen(prefix), prefix);
+        break;
     }
 #endif
     return channel;
