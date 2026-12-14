@@ -185,6 +185,16 @@ int custom_ext_add_ntls(SSL_CONNECTION *s, int context, WPACKET *pkt, X509 *x, s
 
         meth = exts->meths + i;
 
+        /*
+         * Client and server callbacks share this list. Skip a method that
+         * was not registered for the endpoint building this message.
+         * ENDPOINT_BOTH stays valid on either side.
+         */
+        if (meth->role != ENDPOINT_BOTH
+                && meth->role != (s->server ? ENDPOINT_SERVER
+                                            : ENDPOINT_CLIENT))
+            continue;
+
         if (!should_add_extension_ntls(s, meth->context, context, maxversion))
             continue;
 
