@@ -673,9 +673,23 @@ int dtls_post_encryption_processing(OSSL_RECORD_LAYER *rl,
                                     WPACKET *thispkt,
                                     TLS_RL_RECORD *thiswr)
 {
+    static const unsigned char dtls12_max_seq[6] = {
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff
+    };
+
     if (!tls_post_encryption_processing_default(rl, mac_size, thistempl,
                                                 thispkt, thiswr)) {
         /* RLAYERfatal() already called */
+        return 0;
+    }
+
+    /*
+     * The DTLS 1.2 wire sequence is sequence[2..7]. Carrying into
+     * sequence[0..1] wraps that 48-bit value while rl->epoch stays
+     * the same, so the AEAD nonce is reused.
+     */
+    if (memcmp(rl->sequence + 2, dtls12_max_seq, sizeof(dtls12_max_seq)) == 0) {
+        RLAYERfatal(rl, SSL_AD_INTERNAL_ERROR, SSL_R_SEQUENCE_CTR_WRAPPED);
         return 0;
     }
 
