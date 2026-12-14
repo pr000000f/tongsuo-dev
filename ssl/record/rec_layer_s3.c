@@ -1262,6 +1262,7 @@ int ssl_set_new_record_layer(SSL_CONNECTION *s, int version,
                            ? ssl_get_max_send_fragment(s)
                            : SSL3_RT_MAX_PLAIN_LENGTH;
     int use_early_data = 0;
+    int free_ok = 1;
     uint32_t max_early_data;
     COMP_METHOD *compm = (comp == NULL) ? NULL : comp->method;
 
@@ -1448,14 +1449,18 @@ int ssl_set_new_record_layer(SSL_CONNECTION *s, int version,
     if (!SSL_CONNECTION_IS_DTLS(s)
             || direction == OSSL_RECORD_DIRECTION_READ
             || pqueue_peek(s->d1->sent_messages) == NULL) {
-        if (*thismethod != NULL && !(*thismethod)->free(*thisrl)) {
-            SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
-            return 0;
-        }
+        if (*thismethod != NULL)
+            free_ok = (*thismethod)->free(*thisrl);
     }
 
+    /* SSLfatal() must not access the old layer after free(). */
     *thisrl = newrl;
     *thismethod = meth;
+
+    if (!free_ok) {
+        SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
+        return 0;
+    }
 
     return ssl_post_record_layer_select(s, direction);
 }
