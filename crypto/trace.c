@@ -256,7 +256,8 @@ static int set_trace_data(int category, int type, BIO **channel,
     char *new_suffix = NULL;
 
     /* Ensure do_ossl_trace_init() is called once */
-    if (!RUN_ONCE(&trace_inited, ossl_trace_init))
+    if (!RUN_ONCE(&trace_inited, ossl_trace_init)
+            || trace_lock == NULL)
         return 0;
 
     /*
@@ -358,6 +359,7 @@ void ossl_trace_cleanup(void)
                    &prefix, &suffix,
                    trace_attach_cb, trace_detach_cb);
     CRYPTO_THREAD_lock_free(trace_lock);
+    trace_lock = NULL;
 #endif
 }
 
@@ -480,7 +482,8 @@ BIO *OSSL_trace_begin(int category)
     char *prefix = NULL;
     int channel_type;
 
-    if (!RUN_ONCE(&trace_inited, ossl_trace_init))
+    if (!RUN_ONCE(&trace_inited, ossl_trace_init)
+            || trace_lock == NULL)
         return NULL;
     if (!CRYPTO_THREAD_write_lock(trace_lock))
         return NULL;
