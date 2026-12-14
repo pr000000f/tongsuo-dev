@@ -661,6 +661,20 @@ err:
 }
 #ifndef OPENSSL_NO_SM4
 
+static int test_ntls_custom_ext_shared_ctx_role(void)
+{
+    SSL_CTX *ctx = SSL_CTX_new(NTLS_client_method());
+    int ok;
+
+    if (!TEST_ptr(ctx))
+        return 0;
+    SSL_CTX_enable_ntls(ctx);
+    ok = TEST_true(SSL_CTX_set_cipher_list(ctx, NTLS_TXT_RSA_SM4_CBC_SHA256))
+         && check_custom_ext_shared_ctx_role(ctx);
+    SSL_CTX_free(ctx);
+    return ok;
+}
+
 static X509 *load_cert(const char *file)
 {
     BIO *in = BIO_new_file(file, "r");
@@ -771,6 +785,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_ntls_ssl_set_cipher_list, OSSL_NELEM(cipher_list) - 1);
     /* All NTLS ciphersuites need SM4. */
 # ifndef OPENSSL_NO_SM4
+    ADD_TEST(test_ntls_custom_ext_shared_ctx_role);
     ADD_ALL_TESTS(test_ntls_get0_peer_certs,2);
 # endif
     return 1;

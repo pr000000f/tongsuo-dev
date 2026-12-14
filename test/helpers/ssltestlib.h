@@ -88,6 +88,9 @@ SSL_SESSION *create_a_psk(SSL *ssl, size_t mdsize);
 int ssl_ctx_add_large_cert_chain(OSSL_LIB_CTX *libctx, SSL_CTX *sctx,
                                  const char *cert_file);
 
+/* Use a fresh context and free it after the ClientHello check. */
+int check_custom_ext_shared_ctx_role(SSL_CTX *ctx);
+
 ENGINE *load_dasync(void);
 
 #endif /* OSSL_TEST_SSLTESTLIB_H */
