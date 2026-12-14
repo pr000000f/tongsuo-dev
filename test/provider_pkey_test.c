@@ -13,6 +13,7 @@
 #include <openssl/params.h>
 #include <openssl/core_names.h>
 #include <openssl/evp.h>
+#include <openssl/decoder.h>
 #include <openssl/store.h>
 #include <openssl/ui.h>
 #include "testutil.h"
@@ -781,6 +782,68 @@ end:
     return ret;
 }
 
+/*
+ * Building a decoder chain calls the provider's does_selection callback.
+ * Copying a cached template skips that step, even for an empty template.
+ */
+static int check_decoder_cache(OSSL_LIB_CTX *ctx, const char *keytype,
+                               int expect_empty, int expect_hit)
+{
+    EVP_PKEY *pkey = NULL;
+    OSSL_DECODER_CTX *dctx;
+    unsigned int before = fake_rsa_decoder_checks;
+    int ret;
+
+    dctx = OSSL_DECODER_CTX_new_for_pkey(&pkey, "DER", "SubjectPublicKeyInfo",
+                                         keytype, EVP_PKEY_PUBLIC_KEY, ctx, NULL);
+    ret = TEST_ptr(dctx)
+          && TEST_int_eq(OSSL_DECODER_CTX_get_num_decoders(dctx) == 0,
+                         expect_empty)
+          && TEST_int_eq(fake_rsa_decoder_checks == before, expect_hit);
+    if (!ret)
+        TEST_info("Decoder cache lookup for %s", keytype);
+    OSSL_DECODER_CTX_free(dctx);
+    return ret;
+}
+
+static int test_decoder_negative_cache_limit(void)
+{
+    OSSL_LIB_CTX *ctx = NULL;
+    OSSL_PROVIDER *prov = NULL;
+    char name[32];
+    int i, ret = 0;
+
+    if (!TEST_ptr(ctx = OSSL_LIB_CTX_new())
+        || !TEST_ptr(prov = fake_rsa_start(ctx)))
+        goto end;
+
+    /* Only the first 64 distinct empty templates should be cached. */
+    for (i = 1; i <= 65; i++) {
+        if (!TEST_int_gt(BIO_snprintf(name, sizeof(name), "unknown-%d", i), 0)
+            || !check_decoder_cache(ctx, name, 1, 0)
+            || !check_decoder_cache(ctx, name, 1, i <= 64))
+            goto end;
+    }
+
+    /* A full negative cache still serves hits and accepts positive entries. */
+    if (!check_decoder_cache(ctx, "unknown-1", 1, 1)
+        || !check_decoder_cache(ctx, "RSA", 0, 0)
+        || !check_decoder_cache(ctx, "RSA", 0, 1))
+        goto end;
+
+    /* Changing default properties flushes the cache and resets the limit. */
+    if (!TEST_true(EVP_set_default_properties(ctx, "provider=fake-rsa"))
+        || !check_decoder_cache(ctx, "unknown-65", 1, 0)
+        || !check_decoder_cache(ctx, "unknown-65", 1, 1))
+        goto end;
+
+    ret = 1;
+end:
+    fake_rsa_finish(prov);
+    OSSL_LIB_CTX_free(ctx);
+    return ret;
+}
+
 int setup_tests(void)
 {
     libctx = OSSL_LIB_CTX_new();
@@ -795,6 +858,7 @@ int setup_tests(void)
     ADD_TEST(test_pkey_delete);
     ADD_TEST(test_pkey_store_open_ex);
     ADD_TEST(test_pkey_provider_decoder_props);
+    ADD_TEST(test_decoder_negative_cache_limit);
 
     return 1;
 }

@@ -25,3 +25,6 @@ void fake_rsa_restore_store_state(void);
  * By default, it is 0, in which case query_operation_name() will return "RSA".
  */
 extern unsigned fake_rsa_query_operation_name;
+
+/* Number of decoder selection checks performed by the fake provider. */
+extern unsigned fake_rsa_decoder_checks;

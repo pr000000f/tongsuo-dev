@@ -36,6 +36,7 @@ static int query_id;
 static int key_deleted;
 
 unsigned fake_rsa_query_operation_name = 0;
+unsigned fake_rsa_decoder_checks;
 
 typedef struct {
     OSSL_LIB_CTX *libctx;
@@ -912,6 +913,8 @@ static int der2key_check_selection(int selection,
         OSSL_KEYMGMT_SELECT_ALL_PARAMETERS
     };
     size_t i;
+
+    fake_rsa_decoder_checks++;
 
     /* The decoder implementations made here support guessing */
     if (selection == 0)
