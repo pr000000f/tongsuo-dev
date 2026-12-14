@@ -664,9 +664,12 @@ typedef struct {
 
 DEFINE_LHASH_OF_EX(DECODER_CACHE_ENTRY);
 
+#define DECODER_NEGATIVE_CACHE_MAX 64
+
 typedef struct {
     CRYPTO_RWLOCK *lock;
     LHASH_OF(DECODER_CACHE_ENTRY) *hashtable;
+    size_t negative_count;
 } DECODER_CACHE;
 
 static void decoder_cache_entry_free(DECODER_CACHE_ENTRY *entry)
@@ -767,6 +770,7 @@ void *ossl_decoder_cache_new(OSSL_LIB_CTX *ctx)
         return NULL;
     }
 
+    cache->negative_count = 0;
     return cache;
 }
 
@@ -800,6 +804,7 @@ int ossl_decoder_cache_flush(OSSL_LIB_CTX *libctx)
 
     lh_DECODER_CACHE_ENTRY_doall(cache->hashtable, decoder_cache_entry_free);
     lh_DECODER_CACHE_ENTRY_flush(cache->hashtable);
+    cache->negative_count = 0;
 
     CRYPTO_THREAD_unlock(cache->lock);
     return 1;
@@ -821,6 +826,7 @@ OSSL_DECODER_CTX_new_for_pkey(EVP_PKEY **pkey,
     DECODER_CACHE *cache
         = ossl_lib_ctx_get_data(libctx, OSSL_LIB_CTX_DECODER_CACHE_INDEX);
     DECODER_CACHE_ENTRY cacheent, *res, *newcache = NULL;
+    int skip_cache = 0;
     int i = 0;
 
     if (cache == NULL) {
@@ -852,6 +858,8 @@ OSSL_DECODER_CTX_new_for_pkey(EVP_PKEY **pkey,
     res = lh_DECODER_CACHE_ENTRY_retrieve(cache->hashtable, &cacheent);
 
     if (res == NULL) {
+        int negative;
+
         /*
          * There is no template so we will have to construct one. This will be
          * time consuming so release the lock and we will later upgrade it to a
@@ -917,6 +925,7 @@ OSSL_DECODER_CTX_new_for_pkey(EVP_PKEY **pkey,
         }
         newcache->selection = selection;
         newcache->template = ctx;
+        negative = OSSL_DECODER_CTX_get_num_decoders(ctx) == 0;
 
         if (!CRYPTO_THREAD_write_lock(cache->lock)) {
             ctx = NULL;
@@ -924,7 +933,11 @@ OSSL_DECODER_CTX_new_for_pkey(EVP_PKEY **pkey,
             goto err;
         }
         res = lh_DECODER_CACHE_ENTRY_retrieve(cache->hashtable, &cacheent);
-        if (res == NULL) {
+        if (res == NULL && negative
+            && cache->negative_count >= DECODER_NEGATIVE_CACHE_MAX) {
+            /* Keep the temporary template only until it has been copied. */
+            skip_cache = 1;
+        } else if (res == NULL) {
             (void)lh_DECODER_CACHE_ENTRY_insert(cache->hashtable, newcache);
             if (lh_DECODER_CACHE_ENTRY_error(cache->hashtable)) {
                 ctx = NULL;
@@ -932,6 +945,8 @@ OSSL_DECODER_CTX_new_for_pkey(EVP_PKEY **pkey,
                 ERR_raise(ERR_LIB_OSSL_DECODER, ERR_R_CRYPTO_LIB);
                 goto err;
             }
+            if (negative)
+                cache->negative_count++;
         } else {
             /*
              * We raced with another thread to construct this and lost. Free
@@ -946,6 +961,8 @@ OSSL_DECODER_CTX_new_for_pkey(EVP_PKEY **pkey,
 
     ctx = ossl_decoder_ctx_for_pkey_dup(ctx, pkey, input_type, input_structure);
     CRYPTO_THREAD_unlock(cache->lock);
+    if (skip_cache)
+        decoder_cache_entry_free(newcache);
 
     return ctx;
  err:
