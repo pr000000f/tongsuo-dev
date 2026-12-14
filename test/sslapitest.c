@@ -6434,6 +6434,143 @@ end:
     return testresult;
 }
 
+struct role_ext_arg {
+    int calls;
+    const unsigned char *data;
+    size_t len;
+};
+
+static int role_ext_add_cb(SSL *s, unsigned int ext_type,
+                           const unsigned char **out, size_t *outlen,
+                           int *al, void *add_arg)
+{
+    struct role_ext_arg *arg = add_arg;
+
+    (void)s;
+    (void)ext_type;
+    (void)al;
+    arg->calls++;
+    *out = arg->data;
+    *outlen = arg->len;
+    return 1;
+}
+
+static int role_ext_add_cb_ex(SSL *s, unsigned int ext_type,
+                              unsigned int context, const unsigned char **out,
+                              size_t *outlen, X509 *x, size_t chainidx,
+                              int *al, void *add_arg)
+{
+    (void)context;
+    (void)x;
+    (void)chainidx;
+    return role_ext_add_cb(s, ext_type, out, outlen, al, add_arg);
+}
+
+static int bytes_contain(const unsigned char *hay, size_t haylen,
+                         const unsigned char *needle, size_t needlelen)
+{
+    size_t i;
+
+    if (needlelen == 0 || haylen < needlelen)
+        return 0;
+    for (i = 0; i <= haylen - needlelen; i++) {
+        if (memcmp(hay + i, needle, needlelen) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+/*
+ * One SSL_CTX carries a server-only, a client-only and an ENDPOINT_BOTH
+ * callback. A client connection built from that CTX must not put the
+ * server-only callback, or its payload, into the ClientHello.
+ */
+static int shared_ctx_role_clienthello(const SSL_METHOD *meth, int limit_tls12)
+{
+    static const unsigned char srv_data[] = "ROLE-SRV-EXT";
+    static const unsigned char cli_data[] = "ROLE-CLI-EXT";
+    static const unsigned char both_data[] = "ROLE-BOTH-EXT";
+    struct role_ext_arg srv = { 0, srv_data, sizeof(srv_data) - 1 };
+    struct role_ext_arg cli = { 0, cli_data, sizeof(cli_data) - 1 };
+    struct role_ext_arg both = { 0, both_data, sizeof(both_data) - 1 };
+    SSL_CTX *ctx = NULL;
+    SSL *ssl = NULL;
+    BIO *rbio = NULL, *wbio = NULL;
+    char *written = NULL;
+    long writtenlen;
+    int ret, ok = 0;
+    unsigned int both_ctx = SSL_EXT_CLIENT_HELLO | SSL_EXT_TLS1_2_AND_BELOW_ONLY;
+
+    if (!TEST_ptr(ctx = SSL_CTX_new_ex(libctx, NULL, meth)))
+        goto end;
+    if (limit_tls12
+            && !TEST_true(SSL_CTX_set_max_proto_version(ctx, TLS1_2_VERSION)))
+        goto end;
+    if (!TEST_true(SSL_CTX_add_server_custom_ext(ctx, 0xff21, role_ext_add_cb,
+                                                 NULL, &srv, NULL, NULL))
+            || !TEST_true(SSL_CTX_add_client_custom_ext(ctx, 0xff22,
+                                                        role_ext_add_cb, NULL,
+                                                        &cli, NULL, NULL))
+            || !TEST_true(SSL_CTX_add_custom_ext(ctx, 0xff23, both_ctx,
+                                                 role_ext_add_cb_ex, NULL,
+                                                 &both, NULL, NULL)))
+        goto end;
+
+    if (!TEST_ptr(ssl = SSL_new(ctx))
+            || !TEST_ptr(rbio = BIO_new(BIO_s_mem()))
+            || !TEST_ptr(wbio = BIO_new(BIO_s_mem())))
+        goto end;
+    SSL_set_bio(ssl, rbio, wbio);
+    rbio = wbio = NULL;
+    SSL_set_connect_state(ssl);
+
+    ret = SSL_connect(ssl);
+    if (!TEST_int_le(ret, 0)
+            || !TEST_int_eq(SSL_get_error(ssl, ret), SSL_ERROR_WANT_READ))
+        goto end;
+
+    writtenlen = BIO_get_mem_data(SSL_get_wbio(ssl), &written);
+    if (!TEST_long_gt(writtenlen, 0) || !TEST_ptr(written))
+        goto end;
+
+    if (!TEST_int_eq(srv.calls, 0)
+            || !TEST_false(bytes_contain((const unsigned char *)written,
+                                         (size_t)writtenlen, srv_data,
+                                         sizeof(srv_data) - 1))
+            || !TEST_int_eq(cli.calls, 1)
+            || !TEST_true(bytes_contain((const unsigned char *)written,
+                                        (size_t)writtenlen, cli_data,
+                                        sizeof(cli_data) - 1))
+            || !TEST_int_eq(both.calls, 1)
+            || !TEST_true(bytes_contain((const unsigned char *)written,
+                                        (size_t)writtenlen, both_data,
+                                        sizeof(both_data) - 1)))
+        goto end;
+
+    ok = 1;
+end:
+    BIO_free(rbio);
+    BIO_free(wbio);
+    SSL_free(ssl);
+    SSL_CTX_free(ctx);
+    return ok;
+}
+
+static int test_custom_ext_shared_ctx_role(void)
+{
+    int ok = 1;
+
+#ifndef OPENSSL_NO_TLS1_2
+    if (!shared_ctx_role_clienthello(TLS_client_method(), 1))
+        ok = 0;
+#endif
+#ifndef OPENSSL_NO_NTLS
+    if (!shared_ctx_role_clienthello(NTLS_client_method(), 0))
+        ok = 0;
+#endif
+    return ok;
+}
+
 #if !defined(OPENSSL_NO_TLS1_2) && !defined(OSSL_NO_USABLE_TLS1_3)
 
 #define  SYNTHV1CONTEXT     (SSL_EXT_TLS1_2_AND_BELOW_ONLY \
@@ -14285,10 +14422,12 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_key_exchange, 18);
 # endif
     ADD_ALL_TESTS(test_custom_exts, 6);
+    ADD_TEST(test_custom_ext_shared_ctx_role);
     ADD_TEST(test_stateless);
     ADD_TEST(test_pha_key_update);
 #else
     ADD_ALL_TESTS(test_custom_exts, 3);
+    ADD_TEST(test_custom_ext_shared_ctx_role);
 #endif
     ADD_ALL_TESTS(test_export_key_mat, 6);
 #ifndef OSSL_NO_USABLE_TLS1_3
