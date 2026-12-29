@@ -55,6 +55,7 @@ IF[{- !$disabled{tests} -}]
           bio_base64_test bio_enc_test pkey_meth_test pkey_meth_kdf_test evp_kdf_test uitest \
           cipherbytes_test threadstest_fips threadpool_test \
           asn1_encode_test asn1_decode_test asn1_string_table_test asn1_stable_parse_test \
+          asn1_string_length_test \
           x509_time_test x509_dup_cert_test x509_check_cert_pkey_test \
           recordlentest drbgtest rand_status_test sslbuffertest \
           time_offset_test pemtest ssl_cert_table_internal_test ciphername_test \
@@ -63,12 +64,14 @@ IF[{- !$disabled{tests} -}]
           context_internal_test aesgcmtest params_test evp_pkey_dparams_test \
           keymgmt_internal_test hexstr_test provider_status_test defltfips_test \
           bio_readbuffer_test user_property_test pkcs7_test upcallstest \
+          ts_ess_attr_test \
           provfetchtest prov_config_test rand_test babasslapitest tsapi_test \
           ca_internals_test bio_tfo_test membio_test bio_dgram_test list_test \
           fips_version_test x509_test hpke_test pairwise_fail_test \
           nodefltctxtest evp_xof_test x509_load_cert_file_test bio_meth_test \
           x509_acert_test x509_req_test strtoultest bio_pw_callback_test \
-          ossl_rbtree_test
+          ossl_rbtree_test quic_legacy_codepoint_test \
+          quic_h3_29_integration_test
 
   IF[{- !$disabled{'rpk'} -}]
     PROGRAMS{noinst}=rpktest
@@ -434,6 +437,10 @@ IF[{- !$disabled{tests} -}]
   INCLUDE[pkcs7_test]=../include ../apps/include
   DEPEND[pkcs7_test]=../libcrypto libtestutil.a
 
+  SOURCE[ts_ess_attr_test]=ts_ess_attr_test.c
+  INCLUDE[ts_ess_attr_test]=../include ../apps/include
+  DEPEND[ts_ess_attr_test]=../libcrypto libtestutil.a
+
   SOURCE[byteorder_test]=byteorder_test.c
   INCLUDE[byteorder_test]=../include ../apps/include
   DEPEND[byteorder_test]=../libcrypto.a libtestutil.a
@@ -578,6 +585,14 @@ IF[{- !$disabled{tests} -}]
   SOURCE[babasslapitest]=babasslapitest.c helpers/ssltestlib.c
   INCLUDE[babasslapitest]=../include ../apps/include ..
   DEPEND[babasslapitest]=../libcrypto.a ../libssl.a libtestutil.a
+
+  SOURCE[quic_legacy_codepoint_test]=quic_legacy_codepoint_test.c helpers/ssltestlib.c
+  INCLUDE[quic_legacy_codepoint_test]=../include ../apps/include ..
+  DEPEND[quic_legacy_codepoint_test]=../libcrypto.a ../libssl.a libtestutil.a
+
+  SOURCE[quic_h3_29_integration_test]=quic_h3_29_integration_test.c
+  INCLUDE[quic_h3_29_integration_test]=../include ../apps/include ..
+  DEPEND[quic_h3_29_integration_test]=../libcrypto ../libssl libtestutil.a
 
   SOURCE[defltfips_test]=defltfips_test.c
   INCLUDE[defltfips_test]=../include  ../apps/include
@@ -749,6 +764,10 @@ IF[{- !$disabled{tests} -}]
   SOURCE[asn1_string_table_test]=asn1_string_table_test.c
   INCLUDE[asn1_string_table_test]=../include ../apps/include
   DEPEND[asn1_string_table_test]=../libcrypto libtestutil.a
+
+  SOURCE[asn1_string_length_test]=asn1_string_length_test.c
+  INCLUDE[asn1_string_length_test]=../include ../apps/include
+  DEPEND[asn1_string_length_test]=../libcrypto libtestutil.a
 
   SOURCE[asn1_stable_parse_test]=asn1_stable_parse_test.c
   INCLUDE[asn1_stable_parse_test]=../include ../apps/include
