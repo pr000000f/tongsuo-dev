@@ -53,11 +53,14 @@ struct quic_sstream_st {
     unsigned int    sent_final_size     : 1;
     unsigned int    acked_final_size    : 1;
     unsigned int    cleanse             : 1;
+
+    /* Nonzero only while the ring is empty and has no backing storage. */
+    uint32_t        deferred_size;
 };
 
 static void qss_cull(QUIC_SSTREAM *qss);
 
-QUIC_SSTREAM *ossl_quic_sstream_new(size_t init_buf_size)
+static QUIC_SSTREAM *qss_new(void)
 {
     QUIC_SSTREAM *qss;
 
@@ -66,14 +69,28 @@ QUIC_SSTREAM *ossl_quic_sstream_new(size_t init_buf_size)
         return NULL;
 
     ring_buf_init(&qss->ring_buf);
-    if (!ring_buf_resize(&qss->ring_buf, init_buf_size, 0)) {
-        ring_buf_destroy(&qss->ring_buf, 0);
-        OPENSSL_free(qss);
-        return NULL;
-    }
-
     ossl_uint_set_init(&qss->new_set);
     ossl_uint_set_init(&qss->acked_set);
+    return qss;
+}
+
+QUIC_SSTREAM *ossl_quic_sstream_new(size_t init_buf_size)
+{
+    QUIC_SSTREAM *qss = qss_new();
+
+    if (qss != NULL && !ring_buf_resize(&qss->ring_buf, init_buf_size, 0)) {
+        ossl_quic_sstream_free(qss);
+        return NULL;
+    }
+    return qss;
+}
+
+QUIC_SSTREAM *ossl_quic_sstream_new_lazy(uint32_t init_buf_size)
+{
+    QUIC_SSTREAM *qss = qss_new();
+
+    if (qss != NULL)
+        qss->deferred_size = init_buf_size;
     return qss;
 }
 
@@ -279,6 +296,14 @@ int ossl_quic_sstream_get_final_size(QUIC_SSTREAM *qss, uint64_t *final_size)
     return 1;
 }
 
+static int qss_resize(QUIC_SSTREAM *qss, size_t num_bytes)
+{
+    if (!ring_buf_resize(&qss->ring_buf, num_bytes, qss->cleanse))
+        return 0;
+    qss->deferred_size = 0;
+    return 1;
+}
+
 int ossl_quic_sstream_append(QUIC_SSTREAM *qss,
                              const unsigned char *buf,
                              size_t buf_len,
@@ -286,12 +311,17 @@ int ossl_quic_sstream_append(QUIC_SSTREAM *qss,
 {
     size_t l, consumed_ = 0;
     UINT_RANGE r;
-    struct ring_buf old_ring_buf = qss->ring_buf;
+    struct ring_buf old_ring_buf;
 
-    if (qss->have_final_size) {
+    if (qss->have_final_size
+        || (buf_len > 0 && qss->deferred_size != 0
+            && !qss_resize(qss, qss->deferred_size))) {
         *consumed = 0;
         return 0;
     }
+
+    /* Keep the allocation if inserting the range below fails. */
+    old_ring_buf = qss->ring_buf;
 
     /*
      * Note: It is assumed that ossl_quic_sstream_append will be called during a
@@ -356,11 +386,19 @@ static void qss_cull(QUIC_SSTREAM *qss)
 
 int ossl_quic_sstream_set_buffer_size(QUIC_SSTREAM *qss, size_t num_bytes)
 {
-    return ring_buf_resize(&qss->ring_buf, num_bytes, qss->cleanse);
+    if (qss->deferred_size != 0) {
+        if (num_bytes == qss->deferred_size)
+            return 1;
+        if (num_bytes == 0)
+            return 0;
+    }
+    return qss_resize(qss, num_bytes);
 }
 
 size_t ossl_quic_sstream_get_buffer_size(QUIC_SSTREAM *qss)
 {
+    if (qss->deferred_size != 0)
+        return qss->deferred_size;
     return qss->ring_buf.alloc;
 }
 
@@ -371,6 +409,8 @@ size_t ossl_quic_sstream_get_buffer_used(QUIC_SSTREAM *qss)
 
 size_t ossl_quic_sstream_get_buffer_avail(QUIC_SSTREAM *qss)
 {
+    if (qss->deferred_size != 0)
+        return qss->deferred_size;
     return ring_buf_avail(&qss->ring_buf);
 }
 

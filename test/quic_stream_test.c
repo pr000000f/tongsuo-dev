@@ -75,6 +75,70 @@ static const unsigned char data_1[] = {
     0x5a, 0x5b, 0x5c, 0x5d, 0x5e, 0x5f
 };
 
+/* First use, explicit resize, and FIN without sending application data. */
+static int test_sstream_lazy(int idx)
+{
+    QUIC_SSTREAM *ss = NULL;
+    OSSL_QUIC_FRAME_STREAM hdr;
+    OSSL_QTX_IOVEC iov[2];
+    size_t n = 1, num_iov = OSSL_NELEM(iov), capacity = 8192;
+    size_t want = sizeof(data_1);
+    int ok = 0;
+#ifndef OPENSSL_NO_CRYPTO_MDEBUG
+    int before, after;
+
+    CRYPTO_get_alloc_counts(&before, NULL, NULL);
+#endif
+
+    ss = ossl_quic_sstream_new_lazy(8192);
+    if (!TEST_ptr(ss)
+        || !TEST_true(ossl_quic_sstream_append(ss, NULL, 0, &n))
+        || !TEST_size_t_eq(n, 0)
+        || !TEST_true(ossl_quic_sstream_set_buffer_size(ss, capacity))
+        || !TEST_size_t_eq(ossl_quic_sstream_get_buffer_size(ss), capacity)
+        || !TEST_size_t_eq(ossl_quic_sstream_get_buffer_avail(ss), capacity)
+        || !TEST_size_t_eq(ossl_quic_sstream_get_buffer_used(ss), 0))
+        goto err;
+
+    if (idx == 2)
+        ossl_quic_sstream_fin(ss);
+
+#ifndef OPENSSL_NO_CRYPTO_MDEBUG
+    /* Only the stream object should have been allocated. */
+    CRYPTO_get_alloc_counts(&after, NULL, NULL);
+    if (!TEST_int_eq(after - before, 1))
+        goto err;
+#endif
+    if (idx == 1) {
+        capacity = want = sizeof(data_1) / 2;
+        if (!TEST_true(ossl_quic_sstream_set_buffer_size(ss, capacity)))
+            goto err;
+    }
+    if (idx == 2) {
+        want = 0;
+    } else if (!TEST_true(ossl_quic_sstream_append(ss, data_1,
+                                                   sizeof(data_1), &n))
+               || !TEST_size_t_eq(n, want)) {
+        goto err;
+    }
+
+    if (!TEST_size_t_eq(ossl_quic_sstream_get_buffer_size(ss), capacity)
+        || !TEST_size_t_eq(ossl_quic_sstream_get_buffer_used(ss), want)
+        || !TEST_size_t_eq(ossl_quic_sstream_get_buffer_avail(ss),
+                            capacity - want)
+        || !TEST_true(ossl_quic_sstream_get_stream_frame(ss, 0, &hdr, iov,
+                                                         &num_iov))
+        || !TEST_uint64_t_eq(hdr.len, want)
+        || !TEST_int_eq(hdr.is_fin, idx == 2)
+        || !TEST_true(compare_iov(data_1, want, iov, num_iov)))
+        goto err;
+
+    ok = 1;
+ err:
+    ossl_quic_sstream_free(ss);
+    return ok;
+}
+
 static int test_sstream_simple(void)
 {
     int testresult = 0;
@@ -3006,6 +3070,7 @@ err:
 int setup_tests(void)
 {
     ADD_TEST(test_sstream_simple);
+    ADD_ALL_TESTS(test_sstream_lazy, 3);
     ADD_ALL_TESTS(test_sstream_bulk, 100);
     ADD_ALL_TESTS(test_rstream_simple, 2);
     ADD_ALL_TESTS(test_rstream_random, 100);

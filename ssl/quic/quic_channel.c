@@ -3847,9 +3847,13 @@ static int ch_init_new_stream(QUIC_CHANNEL *ch, QUIC_STREAM *qs,
     int local_init = (ch->is_server == server_init);
     int is_uni = !ossl_quic_stream_is_bidi(qs);
 
-    if (can_send)
-        if ((qs->sstream = ossl_quic_sstream_new(INIT_APP_BUF_LEN)) == NULL)
+    if (can_send) {
+        /* Peer-initiated streams can be created before we need to send. */
+        qs->sstream = local_init ? ossl_quic_sstream_new(INIT_APP_BUF_LEN)
+                                 : ossl_quic_sstream_new_lazy(INIT_APP_BUF_LEN);
+        if (qs->sstream == NULL)
             goto err;
+    }
 
     if (can_recv)
         if ((qs->rstream = ossl_quic_rstream_new(NULL, NULL, ch->rsqp)) == NULL)

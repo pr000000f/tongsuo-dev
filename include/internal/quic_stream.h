@@ -60,6 +60,12 @@
 QUIC_SSTREAM *ossl_quic_sstream_new(size_t init_buf_size);
 
 /*
+ * Report the initial capacity immediately, but allocate the storage only on
+ * the first nonempty append or an explicit change of capacity.
+ */
+QUIC_SSTREAM *ossl_quic_sstream_new_lazy(uint32_t init_buf_size);
+
+/*
  * Frees a QUIC_SSTREAM and associated stream data storage.
  *
  * Any iovecs returned by ossl_quic_sstream_get_stream_frame cease to be valid after
