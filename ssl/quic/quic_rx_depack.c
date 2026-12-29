@@ -682,8 +682,8 @@ static int depack_do_frame_max_data(PACKET *pkt, QUIC_CHANNEL *ch,
         return 0;
     }
 
-    ossl_quic_txfc_bump_cwm(&ch->conn_txfc, max_data);
-    ossl_quic_stream_map_visit(&ch->qsm, update_streams, ch);
+    if (ossl_quic_txfc_bump_cwm(&ch->conn_txfc, max_data))
+        ossl_quic_stream_map_visit(&ch->qsm, update_streams, ch);
     return 1;
 }
 
@@ -751,18 +751,20 @@ static int depack_do_frame_max_streams(PACKET *pkt,
 
     switch (frame_type) {
     case OSSL_QUIC_FRAME_TYPE_MAX_STREAMS_BIDI:
-        if (max_streams > ch->max_local_streams_bidi)
+        if (max_streams > ch->max_local_streams_bidi) {
             ch->max_local_streams_bidi = max_streams;
 
-        /* Some streams may now be able to send. */
-        ossl_quic_stream_map_visit(&ch->qsm, update_streams_bidi, ch);
+            /* Some streams may now be able to send. */
+            ossl_quic_stream_map_visit(&ch->qsm, update_streams_bidi, ch);
+        }
         break;
     case OSSL_QUIC_FRAME_TYPE_MAX_STREAMS_UNI:
-        if (max_streams > ch->max_local_streams_uni)
+        if (max_streams > ch->max_local_streams_uni) {
             ch->max_local_streams_uni = max_streams;
 
-        /* Some streams may now be able to send. */
-        ossl_quic_stream_map_visit(&ch->qsm, update_streams_uni, ch);
+            /* Some streams may now be able to send. */
+            ossl_quic_stream_map_visit(&ch->qsm, update_streams_uni, ch);
+        }
         break;
     default:
         ossl_quic_channel_raise_protocol_error(ch,
