@@ -688,6 +688,41 @@ static int verify_always_ok(int ok, X509_STORE_CTX *ctx)
     return 1;
 }
 
+static int setup_ntls_ctx_pair(SSL_CTX **sctx, SSL_CTX **cctx)
+{
+    if (!create_ssl_ctx_pair(NULL, NTLS_server_method(), NTLS_client_method(),
+                             0, 0, sctx, cctx, NULL, NULL))
+        return 0;
+
+    SSL_CTX_enable_ntls(*sctx);
+    SSL_CTX_enable_ntls(*cctx);
+    SSL_CTX_set_verify(*cctx, SSL_VERIFY_NONE, NULL);
+
+    return TEST_int_eq(SSL_CTX_use_sign_certificate_file(*sctx, rsa_sign_cert_file,
+                                                         SSL_FILETYPE_PEM), 1)
+        && TEST_int_eq(SSL_CTX_use_sign_PrivateKey_file(*sctx, rsa_sign_key_file,
+                                                        SSL_FILETYPE_PEM), 1)
+        && TEST_int_eq(SSL_CTX_use_enc_certificate_file(*sctx, rsa_enc_cert_file,
+                                                        SSL_FILETYPE_PEM), 1)
+        && TEST_int_eq(SSL_CTX_use_enc_PrivateKey_file(*sctx, rsa_enc_key_file,
+                                                       SSL_FILETYPE_PEM), 1)
+        && TEST_true(SSL_CTX_set_cipher_list(*sctx, NTLS_TXT_RSA_SM4_CBC_SHA256))
+        && TEST_true(SSL_CTX_set_cipher_list(*cctx, NTLS_TXT_RSA_SM4_CBC_SHA256));
+}
+
+#ifndef OPENSSL_NO_OCSP
+static int test_ntls_ocsp_status_request(int idx)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    int ok = setup_ntls_ctx_pair(&sctx, &cctx)
+             && check_ocsp_status_request(sctx, cctx, idx);
+
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return ok;
+}
+#endif
+
 static int test_ntls_get0_peer_certs(int i)
 {
     int ret = 0;
@@ -701,20 +736,7 @@ static int test_ntls_get0_peer_certs(int i)
     if (!TEST_ptr(s_sign_cert) || !TEST_ptr(s_enc_cert))
         goto err;
 
-    if (!TEST_true(create_ssl_ctx_pair(NULL, NTLS_server_method(),
-                   NTLS_client_method(), 0, 0, &sctx, &cctx, NULL, NULL)))
-        goto err;
-
-    SSL_CTX_enable_ntls(sctx);
-    SSL_CTX_enable_ntls(cctx);
-    SSL_CTX_set_verify(cctx, SSL_VERIFY_NONE, NULL);
-
-    if (!TEST_int_eq(SSL_CTX_use_sign_certificate_file(sctx, rsa_sign_cert_file, SSL_FILETYPE_PEM), 1)
-        || !TEST_int_eq(SSL_CTX_use_sign_PrivateKey_file(sctx, rsa_sign_key_file, SSL_FILETYPE_PEM), 1)
-        || !TEST_int_eq(SSL_CTX_use_enc_certificate_file(sctx, rsa_enc_cert_file, SSL_FILETYPE_PEM), 1)
-        || !TEST_int_eq(SSL_CTX_use_enc_PrivateKey_file(sctx, rsa_enc_key_file, SSL_FILETYPE_PEM), 1)
-        || !TEST_true(SSL_CTX_set_cipher_list(sctx, NTLS_TXT_RSA_SM4_CBC_SHA256))
-        || !TEST_true(SSL_CTX_set_cipher_list(cctx, NTLS_TXT_RSA_SM4_CBC_SHA256)))
+    if (!setup_ntls_ctx_pair(&sctx, &cctx))
         goto err;
 
     if (i == 0) {
@@ -786,6 +808,9 @@ int setup_tests(void)
     /* All NTLS ciphersuites need SM4. */
 # ifndef OPENSSL_NO_SM4
     ADD_TEST(test_ntls_custom_ext_shared_ctx_role);
+#  ifndef OPENSSL_NO_OCSP
+    ADD_ALL_TESTS(test_ntls_ocsp_status_request, 2);
+#  endif
     ADD_ALL_TESTS(test_ntls_get0_peer_certs,2);
 # endif
     return 1;

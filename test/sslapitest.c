@@ -1906,6 +1906,20 @@ static int ocsp_client_cb(SSL *s, void *arg)
     return 1;
 }
 
+static int test_ocsp_status_request(int idx)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    int ok;
+
+    if (!create_ssl_ctx_pair(libctx, TLS_server_method(), TLS_client_method(),
+                             TLS1_VERSION, 0, &sctx, &cctx, cert, privkey))
+        return 0;
+    ok = check_ocsp_status_request(sctx, cctx, idx);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return ok;
+}
+
 static int test_tlsext_status_type(void)
 {
     SSL_CTX *cctx = NULL, *sctx = NULL;
@@ -14379,6 +14393,7 @@ int setup_tests(void)
     ADD_TEST(test_cleanse_plaintext);
 #ifndef OPENSSL_NO_OCSP
     ADD_TEST(test_tlsext_status_type);
+    ADD_ALL_TESTS(test_ocsp_status_request, 2);
 #endif
     ADD_TEST(test_session_with_only_int_cache);
     ADD_TEST(test_session_with_only_ext_cache);

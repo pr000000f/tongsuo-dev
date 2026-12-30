@@ -18,6 +18,7 @@
 #include <string.h>
 
 #include <openssl/engine.h>
+#include <openssl/ocsp.h>
 #include "internal/e_os.h"
 #include "internal/nelem.h"
 #include "ssltestlib.h"
@@ -1432,6 +1433,67 @@ int create_ssl_connection(SSL *serverssl, SSL *clientssl, int want)
 {
    return create_ssl_connection_ex(serverssl, clientssl, want, NULL, NULL);
 }
+
+#ifndef OPENSSL_NO_OCSP
+static int ocsp_client_hello_cb(SSL *s, int *al, void *arg)
+{
+    STACK_OF(OCSP_RESPID) *ids = NULL;
+
+    if (!TEST_long_eq(SSL_get_tlsext_status_type(s), TLSEXT_STATUSTYPE_ocsp)
+            || !TEST_true(SSL_get_tlsext_status_ids(s, &ids))
+            || !TEST_ptr(ids)
+            || !TEST_int_eq(sk_OCSP_RESPID_num(ids), 1))
+        return SSL_CLIENT_HELLO_ERROR;
+
+    *(int *)arg = 1;
+    return SSL_CLIENT_HELLO_SUCCESS;
+}
+
+/* Neither case installs a status callback on the server. */
+int check_ocsp_status_request(SSL_CTX *sctx, SSL_CTX *cctx, int with_hello_cb)
+{
+    SSL *sssl = NULL, *cssl = NULL;
+    STACK_OF(OCSP_RESPID) *ids = NULL, *received = NULL;
+    OCSP_RESPID *id = NULL;
+    X509 *cert = SSL_CTX_get0_certificate(sctx);
+    int called = 0, ok = 0;
+
+    if (with_hello_cb)
+        SSL_CTX_set_client_hello_cb(sctx, ocsp_client_hello_cb, &called);
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &sssl, &cssl, NULL, NULL))
+            || !TEST_true(SSL_set_tlsext_status_type(cssl,
+                                                     TLSEXT_STATUSTYPE_ocsp))
+            || !TEST_ptr(cert)
+            || !TEST_ptr(ids = sk_OCSP_RESPID_new_null())
+            || !TEST_ptr(id = OCSP_RESPID_new())
+            || !TEST_true(OCSP_RESPID_set_by_name(id, cert))
+            || !TEST_true(sk_OCSP_RESPID_push(ids, id)))
+        goto end;
+    id = NULL;
+    if (!TEST_true(SSL_set_tlsext_status_ids(cssl, ids)))
+        goto end;
+    ids = NULL;
+
+    if (!TEST_true(create_ssl_connection(sssl, cssl, SSL_ERROR_NONE))
+            || !TEST_int_eq(called, with_hello_cb))
+        goto end;
+    if (!with_hello_cb
+            && (!TEST_long_eq(SSL_get_tlsext_status_type(sssl), -1)
+                || !TEST_true(SSL_get_tlsext_status_ids(sssl, &received))
+                || !TEST_ptr_null(received)))
+        goto end;
+
+    ok = 1;
+ end:
+    SSL_CTX_set_client_hello_cb(sctx, NULL, NULL);
+    OCSP_RESPID_free(id);
+    sk_OCSP_RESPID_pop_free(ids, OCSP_RESPID_free);
+    SSL_free(sssl);
+    SSL_free(cssl);
+    return ok;
+}
+#endif
 
 void shutdown_ssl_connection(SSL *serverssl, SSL *clientssl)
 {

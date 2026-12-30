@@ -91,6 +91,10 @@ int ssl_ctx_add_large_cert_chain(OSSL_LIB_CTX *libctx, SSL_CTX *sctx,
 /* Use a fresh context and free it after the ClientHello check. */
 int check_custom_ext_shared_ctx_role(SSL_CTX *ctx);
 
+#ifndef OPENSSL_NO_OCSP
+int check_ocsp_status_request(SSL_CTX *sctx, SSL_CTX *cctx, int with_hello_cb);
+#endif
+
 ENGINE *load_dasync(void);
 
 #endif /* OSSL_TEST_SSLTESTLIB_H */

@@ -335,6 +335,7 @@ int tls_parse_ctos_status_request(SSL_CONNECTION *s, PACKET *pkt,
                                   unsigned int context,
                                   X509 *x, size_t chainidx)
 {
+    SSL_CTX *sctx = SSL_CONNECTION_GET_CTX(s);
     PACKET responder_id_list, exts;
 
     /* We ignore this in a resumption handshake */
@@ -343,6 +344,14 @@ int tls_parse_ctos_status_request(SSL_CONNECTION *s, PACKET *pkt,
 
     /* Not defined if we get one of these in a client Certificate */
     if (x != NULL)
+        return 1;
+
+    /*
+     * Skip unused OCSP requests. The ClientHello callback can inspect
+     * the decoded request even when there is no status callback.
+     */
+    if (sctx == NULL
+            || (sctx->ext.status_cb == NULL && sctx->client_hello_cb == NULL))
         return 1;
 
     if (!PACKET_get_1(pkt, (unsigned int *)&s->ext.status_type)) {
