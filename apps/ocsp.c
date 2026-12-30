@@ -64,7 +64,7 @@ static void make_ocsp_response(BIO *err, OCSP_RESPONSE **resp, OCSP_REQUEST *req
 
 static char **lookup_serial(CA_DB *db, ASN1_INTEGER *ser);
 static int do_responder(OCSP_REQUEST **preq, BIO **pcbio, BIO *acbio,
-                        int timeout);
+                        int timeout, size_t max_req_len);
 static int send_ocsp_response(BIO *cbio, const OCSP_RESPONSE *resp);
 static char *prog;
 
@@ -76,7 +76,7 @@ typedef enum OPTION_choice {
     OPT_COMMON,
     OPT_OUTFILE, OPT_TIMEOUT, OPT_URL, OPT_HOST, OPT_PORT,
 #ifndef OPENSSL_NO_SOCK
-    OPT_PROXY, OPT_NO_PROXY,
+    OPT_PROXY, OPT_NO_PROXY, OPT_MAX_REQ_LEN,
 #endif
     OPT_IGNORE_ERR, OPT_NOVERIFY, OPT_NONCE, OPT_NO_NONCE,
     OPT_RESP_NO_CERTS, OPT_RESP_KEY_ID, OPT_NO_CERTS,
@@ -115,6 +115,10 @@ const OPTIONS ocsp_options[] = {
     OPT_SECTION("Responder"),
     {"timeout", OPT_TIMEOUT, 'p',
      "OCSP connection or responder request timeout in seconds"},
+#ifndef OPENSSL_NO_SOCK
+    {"max_req_len", OPT_MAX_REQ_LEN, 'p',
+     "Maximum OCSP responder POST body in bytes (default 131072)"},
+#endif
     {"resp_no_certs", OPT_RESP_NO_CERTS, '-',
      "Don't include any certificates in response"},
 #ifdef HTTP_DAEMON
@@ -242,6 +246,7 @@ int ocsp_main(int argc, char **argv)
     int vpmtouched = 0, badsig = 0, i, ignore_err = 0, nmin = 0, ndays = -1;
     int req_text = 0, resp_text = 0, res, ret = 1;
     int req_timeout = -1;
+    size_t max_req_len = 128 * 1024;
     long nsec = MAX_VALIDITY_PERIOD, maxage = -1;
     unsigned long sign_flags = 0, verify_flags = 0, rflags = 0;
     OPTION_CHOICE o;
@@ -267,6 +272,11 @@ int ocsp_main(int argc, char **argv)
         case OPT_OUTFILE:
             outfile = opt_arg();
             break;
+#ifndef OPENSSL_NO_SOCK
+        case OPT_MAX_REQ_LEN:
+            max_req_len = opt_int_arg();
+            break;
+#endif
         case OPT_TIMEOUT:
 #ifndef OPENSSL_NO_SOCK
             req_timeout = atoi(opt_arg());
@@ -647,7 +657,7 @@ redo_accept:
 #endif
 
         req = NULL;
-        res = do_responder(&req, &cbio, acbio, req_timeout);
+        res = do_responder(&req, &cbio, acbio, req_timeout, max_req_len);
         if (res == 0)
             goto redo_accept;
 
@@ -1199,13 +1209,14 @@ static char **lookup_serial(CA_DB *db, ASN1_INTEGER *ser)
 }
 
 static int do_responder(OCSP_REQUEST **preq, BIO **pcbio, BIO *acbio,
-                        int timeout)
+                        int timeout, size_t max_req_len)
 {
 #ifndef OPENSSL_NO_SOCK
     return http_server_get_asn1_req(ASN1_ITEM_rptr(OCSP_REQUEST),
                                     (ASN1_VALUE **)preq, NULL, pcbio, acbio,
                                     NULL /* found_keep_alive */,
-                                    prog, 1 /* accept_get */, timeout);
+                                    prog, 1 /* accept_get */, timeout,
+                                    max_req_len);
 #else
     BIO_printf(bio_err,
                "Error getting OCSP request - sockets not supported\n");

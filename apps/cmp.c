@@ -3251,7 +3251,7 @@ static int cmp_server(OSSL_CMP_CTX *srv_cmp_ctx)
         ret = http_server_get_asn1_req(ASN1_ITEM_rptr(OSSL_CMP_MSG),
                                        (ASN1_VALUE **)&req, &path,
                                        &cbio, acbio, &keep_alive,
-                                       prog, 0, 0);
+                                       prog, 0, 0, 0 /* no POST limit */);
         if (ret == 0) { /* no request yet */
             if (retry) {
                 OSSL_sleep(1000);

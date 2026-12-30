@@ -256,11 +256,13 @@ static int urldecode(char *p)
 int http_server_get_asn1_req(const ASN1_ITEM *it, ASN1_VALUE **preq,
                              char **ppath, BIO **pcbio, BIO *acbio,
                              int *found_keep_alive,
-                             const char *prog, int accept_get, int timeout)
+                             const char *prog, int accept_get, int timeout,
+                             size_t max_req_len)
 {
     BIO *cbio = *pcbio, *getbio = NULL, *b64 = NULL;
     int len;
     char reqbuf[2048], inbuf[2048];
+    unsigned long content_len = 0;
     char *meth, *url, *end;
     ASN1_VALUE *req;
     int ret = 0;
@@ -403,7 +405,11 @@ int http_server_get_asn1_req(const ASN1_ITEM *it, ASN1_VALUE **preq,
         end--;
     *end = '\0';
 
-    /* Read and skip past the headers. */
+    /* GET carries the request in the URL. */
+    if (getbio != NULL)
+        max_req_len = 0;
+
+    /* Read the headers. */
     for (;;) {
         char *key, *value;
 
@@ -440,6 +446,24 @@ int http_server_get_asn1_req(const ASN1_ITEM *it, ASN1_VALUE **preq,
         *(value++) = '\0';
         while (*value == ' ')
             value++;
+        if (max_req_len != 0) {
+            /* This server does not decode transfer codings. */
+            if (*key == '\0' || strpbrk(key, " \t") != NULL
+                    || OPENSSL_strcasecmp(key, "Transfer-Encoding") == 0)
+                goto bad_length;
+            if (OPENSSL_strcasecmp(key, "Content-Length") == 0) {
+                unsigned long n;
+
+                value += strspn(value, " \t");
+                if (*value < '0' || *value > '9')
+                    goto bad_length;
+                n = strtoul(value, &end, 10);
+                if (end[strspn(end, " \t")] != '\0' || n == 0
+                        || (content_len != 0 && n != content_len))
+                    goto bad_length;
+                content_len = n;
+            }
+        }
         /* https://tools.ietf.org/html/rfc7230#section-6.3 Persistence */
         if (found_keep_alive != NULL
             && OPENSSL_strcasecmp(key, "Connection") == 0) {
@@ -450,8 +474,39 @@ int http_server_get_asn1_req(const ASN1_ITEM *it, ASN1_VALUE **preq,
         }
     }
 
-    /* Try to read and parse request */
-    req = ASN1_item_d2i_bio(it, getbio != NULL ? getbio : cbio, NULL);
+    if (max_req_len != 0) {
+        unsigned char *body;
+        const unsigned char *p;
+        size_t count = 0;
+
+        if (content_len > max_req_len)
+            goto too_large;
+        if (content_len == 0) {
+            (void)http_server_send_status(prog, cbio, 411, "Length Required");
+            goto out;
+        }
+        if ((body = OPENSSL_malloc(content_len)) == NULL)
+            goto fatal;
+        while (count < content_len) {
+            size_t n;
+
+            if (!BIO_read_ex(cbio, body + count, content_len - count, &n)
+                    || n == 0) {
+                OPENSSL_free(body);
+                goto bad_length;
+            }
+            count += n;
+        }
+        p = body;
+        req = ASN1_item_d2i(NULL, &p, (long)count, it);
+        if (req != NULL && p != body + count) {
+            ASN1_item_free(req, it);
+            req = NULL;
+        }
+        OPENSSL_free(body);
+    } else {
+        req = ASN1_item_d2i_bio(it, getbio != NULL ? getbio : cbio, NULL);
+    }
     if (req == NULL) {
         log_HTTP(prog, LOG_WARNING,
                  "error parsing DER-encoded request content");
@@ -478,6 +533,14 @@ int http_server_get_asn1_req(const ASN1_ITEM *it, ASN1_VALUE **preq,
         *pcbio = NULL;
     }
     return ret;
+
+ bad_length:
+    (void)http_server_send_status(prog, cbio, 400, "Bad Request");
+    goto out;
+
+ too_large:
+    (void)http_server_send_status(prog, cbio, 413, "Content Too Large");
+    goto out;
 
  fatal:
     (void)http_server_send_status(prog, cbio, 500, "Internal Server Error");

@@ -59,7 +59,7 @@ sub check_request {
     is_deeply(\@status, [$expected], $name);
 }
 
-plan tests => 4;
+plan tests => 14;
 ok(run(app(["openssl", "ocsp", "-sha256", "-issuer", $issuer, "-cert", $cert,
             "-no_nonce", "-reqout", "req.der"])), "create OCSP request");
 open my $in, "<:raw", "req.der" or die "Cannot open req.der: $!";
@@ -75,3 +75,28 @@ with_responder(sub {
     check_request(@_, $headers . $der, 200, "valid request after timeout");
     check_request(@_, "GET / HTTP/1.0\r\n\r\n", 200, "single health response");
 }, "-timeout", 1);
+
+with_responder(sub {
+    check_request(@_, $post . "\r\n" . $der, 411, "POST requires a length");
+    check_request(@_, $post . "Content-Length: 0\r\n\r\n" . $der, 400,
+                  "zero length");
+    check_request(@_, $post . "Content-Length: 12x\r\n\r\n" . $der, 400,
+                  "invalid decimal length");
+    check_request(@_, $post . "Content-Length: $len\r\n"
+                  . "Content-Length: 1\r\n\r\n" . $der, 400,
+                  "conflicting lengths");
+    check_request(@_, $post . "Transfer-Encoding: chunked\r\n\r\n" . $der,
+                  400, "unsupported transfer coding");
+    check_request(@_, $post . "Content-Length: 131073\r\n\r\n", 413,
+                  "default limit checked before reading the body");
+    check_request(@_, $post . "Content-Length: " . ($len + 1) . "\r\n\r\n"
+                  . $der . "\0", 400, "trailing data after OCSP request");
+    check_request(@_, $post . "Content-Length: $len\r\ncontent-length: $len\r\n"
+                  . "\r\n" . $der, 200, "matching repeated lengths");
+}, "-timeout", 2);
+
+with_responder(sub {
+    check_request(@_, $post . "Content-Length: " . ($len + 1) . "\r\n\r\n",
+                  413, "configured limit checked before reading the body");
+    check_request(@_, $headers . $der, 200, "request at configured limit");
+}, "-max_req_len", $len);

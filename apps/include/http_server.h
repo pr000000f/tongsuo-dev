@@ -57,6 +57,7 @@ BIO *http_server_init(const char *prog, const char *port, int verbosity);
  * prog: the name of the current app, for diagnostics only
  * accept_get: whether to accept GET requests (in addition to POST requests)
  * timeout: connection timeout (in seconds), or 0 for none/infinite
+ * max_req_len: POST body limit in bytes, or 0 for the original unlimited path
  * returns 0 in case caller should retry, then *preq == *ppath == *pcbio == NULL
  * returns -1 on fatal error; also then holds *preq == *ppath == *pcbio == NULL
  * returns 1 with *pcbio set. If *preq is NULL, the HTTP layer has already
@@ -66,7 +67,8 @@ BIO *http_server_init(const char *prog, const char *port, int verbosity);
 int http_server_get_asn1_req(const ASN1_ITEM *it, ASN1_VALUE **preq,
                              char **ppath, BIO **pcbio, BIO *acbio,
                              int *found_keep_alive,
-                             const char *prog, int accept_get, int timeout);
+                             const char *prog, int accept_get, int timeout,
+                             size_t max_req_len);
 
 /*-
  * Send an ASN.1-formatted HTTP response
