@@ -602,6 +602,14 @@ IF[{- !$disabled{tests} -}]
   INCLUDE[fips_version_test]=../include  ../apps/include
   DEPEND[fips_version_test]=../libcrypto libtestutil.a
 
+  IF[{- !$disabled{apps} && !$disabled{ocsp} -}]
+    PROGRAMS{noinst}=ocsp_cache_test
+    SOURCE[ocsp_cache_test]=$INITSRC ocsp_cache_test.c ../apps/ca.c
+    INCLUDE[ocsp_cache_test]=.. ../include ../apps ../apps/include
+    DEPEND[ocsp_cache_test]=../apps/libapps.a ../libssl
+    DEPEND[ocsp_cache_test.o]=../apps/ocsp.c ../apps/progs.h
+  ENDIF
+
   SOURCE[ocspapitest]=ocspapitest.c
   INCLUDE[ocspapitest]=../include ../apps/include
   DEPEND[ocspapitest]=../libcrypto libtestutil.a

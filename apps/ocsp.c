@@ -1039,6 +1039,7 @@ static void make_ocsp_response(BIO *err, OCSP_RESPONSE **resp, OCSP_REQUEST *req
     int i, id_count;
     EVP_MD_CTX *mctx = NULL;
     EVP_PKEY_CTX *pkctx = NULL;
+    STACK_OF(OCSP_CERTID) *cache = NULL;
 
     id_count = OCSP_request_onereq_count(req);
 
@@ -1047,6 +1048,9 @@ static void make_ocsp_response(BIO *err, OCSP_RESPONSE **resp, OCSP_REQUEST *req
             OCSP_response_create(OCSP_RESPONSE_STATUS_MALFORMEDREQUEST, NULL);
         goto end;
     }
+
+    if (id_count > 1 && (cache = sk_OCSP_CERTID_new_null()) == NULL)
+        goto internal_err;
 
     bs = OCSP_BASICRESP_new();
     if (bs == NULL) {
@@ -1067,6 +1071,8 @@ static void make_ocsp_response(BIO *err, OCSP_RESPONSE **resp, OCSP_REQUEST *req
         ASN1_OBJECT *cert_id_md_oid;
         const EVP_MD *cert_id_md;
         OCSP_CERTID *cid_resp_md = NULL;
+        int pos = 0, cached = sk_OCSP_CERTID_num(cache);
+        ASN1_OBJECT *md_oid;
 
         one = OCSP_request_onereq_get0(req, i);
         cid = OCSP_onereq_get0_id(one);
@@ -1074,19 +1080,37 @@ static void make_ocsp_response(BIO *err, OCSP_RESPONSE **resp, OCSP_REQUEST *req
         OCSP_id_get0_info(NULL, &cert_id_md_oid, NULL, NULL, cid);
 
         cert_id_md = EVP_get_digestbyobj(cert_id_md_oid);
-        if (cert_id_md == NULL) {
-            *resp = OCSP_response_create(OCSP_RESPONSE_STATUS_INTERNALERROR,
-                                         NULL);
-            goto end;
-        }
+        if (cert_id_md == NULL)
+            goto internal_err;
+        md_oid = OBJ_nid2obj(EVP_MD_get_type(cert_id_md));
+        if (md_oid == NULL)
+            goto internal_err;
         for (jj = 0; jj < sk_X509_num(ca) && !found; jj++) {
             X509 *ca_cert = sk_X509_value(ca, jj);
-            OCSP_CERTID *ca_id = OCSP_cert_to_id(cert_id_md, NULL, ca_cert);
+            OCSP_CERTID *ca_id = NULL;
 
+            /*
+             * Each digest's IDs occur in CA order. Only scan the prefix
+             * present at the start of this query, excluding new appends.
+             */
+            while (pos < cached) {
+                ASN1_OBJECT *alg;
+                OCSP_CERTID *id = sk_OCSP_CERTID_value(cache, pos++);
+
+                OCSP_id_get0_info(NULL, &alg, NULL, NULL, id);
+                if (OBJ_cmp(alg, md_oid) == 0) {
+                    ca_id = id;
+                    break;
+                }
+            }
             if (ca_id == NULL) {
-                *resp = OCSP_response_create(OCSP_RESPONSE_STATUS_INTERNALERROR,
-                    NULL);
-                goto end;
+                ca_id = OCSP_cert_to_id(cert_id_md, NULL, ca_cert);
+                if (ca_id == NULL)
+                    goto internal_err;
+                if (cache != NULL && !sk_OCSP_CERTID_push(cache, ca_id)) {
+                    OCSP_CERTID_free(ca_id);
+                    goto internal_err;
+                }
             }
 
             if (OCSP_id_issuer_cmp(ca_id, cid) == 0) {
@@ -1094,7 +1118,8 @@ static void make_ocsp_response(BIO *err, OCSP_RESPONSE **resp, OCSP_REQUEST *req
                 if (resp_md != NULL)
                     cid_resp_md = OCSP_cert_to_id(resp_md, NULL, ca_cert);
             }
-            OCSP_CERTID_free(ca_id);
+            if (cache == NULL)
+                OCSP_CERTID_free(ca_id);
         }
         OCSP_id_get0_info(NULL, NULL, NULL, &serial, cid);
         inf = lookup_serial(db, serial);
@@ -1175,8 +1200,12 @@ static void make_ocsp_response(BIO *err, OCSP_RESPONSE **resp, OCSP_REQUEST *req
     }
 
     *resp = OCSP_response_create(OCSP_RESPONSE_STATUS_SUCCESSFUL, bs);
+    goto end;
 
+ internal_err:
+    *resp = OCSP_response_create(OCSP_RESPONSE_STATUS_INTERNALERROR, NULL);
  end:
+    sk_OCSP_CERTID_pop_free(cache, OCSP_CERTID_free);
     EVP_MD_CTX_free(mctx);
     ASN1_TIME_free(thisupd);
     ASN1_TIME_free(nextupd);
