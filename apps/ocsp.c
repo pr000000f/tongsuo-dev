@@ -114,7 +114,7 @@ const OPTIONS ocsp_options[] = {
 
     OPT_SECTION("Responder"),
     {"timeout", OPT_TIMEOUT, 'p',
-     "Connection timeout (in seconds) to the OCSP responder"},
+     "OCSP connection or responder request timeout in seconds"},
     {"resp_no_certs", OPT_RESP_NO_CERTS, '-',
      "Don't include any certificates in response"},
 #ifdef HTTP_DAEMON
@@ -651,16 +651,10 @@ redo_accept:
         if (res == 0)
             goto redo_accept;
 
-        if (req == NULL) {
-            if (res == 1) {
-                resp =
-                    OCSP_response_create(OCSP_RESPONSE_STATUS_MALFORMEDREQUEST,
-                                         NULL);
-                if (resp != NULL)
-                    send_ocsp_response(cbio, resp);
-            }
-            goto done_resp;
-        }
+        if (res < 0)
+            goto end;
+        if (req == NULL)
+            goto next_request; /* The HTTP layer has already replied. */
     }
 
     if (req == NULL
@@ -749,8 +743,6 @@ redo_accept:
         goto end;
     }
 
- done_resp:
-
     if (respout != NULL) {
         derbio = bio_open_default(respout, 'w', FORMAT_ASN1);
         if (derbio == NULL)
@@ -772,6 +764,7 @@ redo_accept:
             OCSP_RESPONSE_print(out, resp, 0);
     }
 
+ next_request:
     /* If running as responder don't verify our own response */
     if (cbio != NULL) {
         /* If not unlimited, see if we took all we should. */

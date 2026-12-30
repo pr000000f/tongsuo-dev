@@ -59,10 +59,8 @@ BIO *http_server_init(const char *prog, const char *port, int verbosity);
  * timeout: connection timeout (in seconds), or 0 for none/infinite
  * returns 0 in case caller should retry, then *preq == *ppath == *pcbio == NULL
  * returns -1 on fatal error; also then holds *preq == *ppath == *pcbio == NULL
- * returns 1 otherwise. In this case it is guaranteed that *pcbio != NULL while
- * *ppath == NULL and *preq == NULL if and only if the request is invalid,
- * On return value 1 the caller is responsible for sending an HTTP response,
- * using http_server_send_asn1_resp() or http_server_send_status().
+ * returns 1 with *pcbio set. If *preq is NULL, the HTTP layer has already
+ * responded. Otherwise the caller is responsible for sending the response.
  * The caller must free any non-NULL *preq, *ppath, and *pcbio pointers.
  */
 int http_server_get_asn1_req(const ASN1_ITEM *it, ASN1_VALUE **preq,

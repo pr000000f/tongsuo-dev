@@ -305,7 +305,7 @@ int http_server_get_asn1_req(const ASN1_ITEM *it, ASN1_VALUE **preq,
     /* Read the request line. */
     len = BIO_gets(cbio, reqbuf, sizeof(reqbuf));
     if (len == 0)
-        return ret;
+        goto out;
     ret = 1;
     if (len < 0) {
         log_HTTP(prog, LOG_WARNING, "request line read error");
@@ -450,12 +450,6 @@ int http_server_get_asn1_req(const ASN1_ITEM *it, ASN1_VALUE **preq,
         }
     }
 
-# ifdef HTTP_DAEMON
-    /* Clear alarm before we close the client socket */
-    alarm(0);
-    timeout = 0;
-# endif
-
     /* Try to read and parse request */
     req = ASN1_item_d2i_bio(it, getbio != NULL ? getbio : cbio, NULL);
     if (req == NULL) {
@@ -472,12 +466,17 @@ int http_server_get_asn1_req(const ASN1_ITEM *it, ASN1_VALUE **preq,
     *preq = req;
 
  out:
-    BIO_free_all(getbio);
 # ifdef HTTP_DAEMON
+    /* Keep the same deadline through the body read. */
     if (timeout > 0)
         alarm(0);
     acfd = (int)INVALID_SOCKET;
 # endif
+    BIO_free_all(getbio);
+    if (ret <= 0) {
+        BIO_free_all(cbio);
+        *pcbio = NULL;
+    }
     return ret;
 
  fatal:
@@ -486,8 +485,6 @@ int http_server_get_asn1_req(const ASN1_ITEM *it, ASN1_VALUE **preq,
         OPENSSL_free(*ppath);
         *ppath = NULL;
     }
-    BIO_free_all(cbio);
-    *pcbio = NULL;
     ret = -1;
     goto out;
 }
