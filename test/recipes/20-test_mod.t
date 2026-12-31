@@ -34,6 +34,7 @@ my @cases = (
     [ "explicit migration without KEK",    "legacy", $legacy ],
     [ "explicit migration with KEK",       "legacy", $legacy . "auth-kek = unused\n" ],
     [ "enrolled password without warning", "normal", $normal ],
+    [ "independent provider login",        "isolated", $normal ],
 );
 
 my @install_cases = (
@@ -89,7 +90,9 @@ syslog = 0
 CONF
         print $fh $fields;
         close $fh or die "Cannot close $file: $!";
-        ok(run(test(["smtc_auth_test", $file, $expected])), $name);
+        my @args = ("smtc_auth_test", $file, $expected);
+        push @args, $module if $expected eq "isolated";
+        ok(run(test(\@args)), $name);
     }
 
     $ENV{OPENSSL_CONF} = $module;

@@ -561,7 +561,8 @@ end:
 /* This API is triggered either on loading of the SMTC module or on demand */
 int SELF_TEST_post(SELF_TEST_POST_PARAMS *st, int on_demand_test)
 {
-    int ok = 0;
+    int ok = 0, auth_failed = 0;
+    OSSL_LIB_CTX *prev = NULL;
     int loclstate;
     long siglen;
     OSSL_CORE_BIO *bio_module = NULL;
@@ -603,6 +604,11 @@ int SELF_TEST_post(SELF_TEST_POST_PARAMS *st, int on_demand_test)
         ERR_raise(ERR_LIB_PROV, PROV_R_MISSING_CONFIG_DATA);
         goto end;
     }
+
+    /* Some self-test and login helpers use the thread-default context. */
+    prev = OSSL_LIB_CTX_set0_default(st->libctx);
+    if (prev == NULL)
+        goto end;
 
     ev = OSSL_SELF_TEST_new(st->cb, st->cb_arg);
     if (ev == NULL)
@@ -666,14 +672,14 @@ int SELF_TEST_post(SELF_TEST_POST_PARAMS *st, int on_demand_test)
         goto end;
     }
 
+    /* Every provider initialization authenticates its own configuration. */
 #ifndef OPENSSL_NO_SMTC_DEBUG
     if (st->verify_pass == NULL || strcmp(st->verify_pass, "0") != 0)
 #endif
-    if (loclstate == SMTC_STATE_SELFTEST_WHILE_IN_INIT) {
-        if (!verify_password(st)) {
-            ERR_raise(ERR_LIB_PROV, PROV_R_INCORRECT_PASSWORD);
-            goto end;
-        }
+    if (!on_demand_test && !verify_password(st)) {
+        ERR_raise(ERR_LIB_PROV, PROV_R_INCORRECT_PASSWORD);
+        auth_failed = 1;
+        goto end;
     }
     ok = 1;
 end:
@@ -682,10 +688,21 @@ end:
 
     if (st != NULL)
         ossl_prov_bio_free(bio_module);
+    if (prev != NULL)
+        OSSL_LIB_CTX_set0_default(prev);
 
     if (ok) {
         OSSL_syslog_info("[SMTC] Self-test passed\n");
         smtc_set_state(SMTC_STATE_RUNNING);
+    } else if (auth_failed) {
+        /* Roll back this login only. Never clear a concurrent module error. */
+        if (ossl_assert(CRYPTO_THREAD_write_lock(smtc_state_lock))) {
+            if (smtc_state == SMTC_STATE_SELFTEST_WHILE_IN_INIT)
+                smtc_state = SMTC_STATE_INIT;
+            else if (smtc_state == SMTC_STATE_SELFTEST_WHILE_RUNNING)
+                smtc_state = SMTC_STATE_RUNNING;
+            CRYPTO_THREAD_unlock(smtc_state_lock);
+        }
     } else {
         OSSL_syslog_err("[SMTC] Self-test failed\n");
         smtc_set_state(SMTC_STATE_ERROR);

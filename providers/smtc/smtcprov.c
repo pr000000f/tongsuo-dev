@@ -514,18 +514,8 @@ static const OSSL_ALGORITHM *smtc_query(void *provctx, int operation_id,
 
 static void smtc_teardown(void *provctx)
 {
+    /* Both built-in providers borrow the library context from the core. */
     BIO_meth_free(ossl_prov_ctx_get0_core_bio_method(provctx));
-    OSSL_LIB_CTX_free(PROV_LIBCTX_OF(provctx));
-    ossl_prov_ctx_free(provctx);
-}
-
-static void smtc_intern_teardown(void *provctx)
-{
-    BIO_meth_free(ossl_prov_ctx_get0_core_bio_method(provctx));
-    /*
-     * We know that the library context is the same as for the outer provider,
-     * so no need to destroy it here.
-     */
     ossl_prov_ctx_free(provctx);
 }
 
@@ -545,7 +535,7 @@ static const OSSL_DISPATCH smtc_dispatch_table[] = {
 
 /* Functions we provide to ourself */
 static const OSSL_DISPATCH intern_dispatch_table[] = {
-    { OSSL_FUNC_PROVIDER_TEARDOWN, (void (*)(void))smtc_intern_teardown },
+    { OSSL_FUNC_PROVIDER_TEARDOWN, (void (*)(void))smtc_teardown },
     { OSSL_FUNC_PROVIDER_QUERY_OPERATION, (void (*)(void))smtc_query },
     { 0, NULL }
 };
@@ -602,9 +592,8 @@ int ossl_smtc_intern_provider_init(const OSSL_CORE_HANDLE *handle,
 
 err:
     BIO_meth_free(corebiometh);
-    smtc_intern_teardown(*provctx);
+    smtc_teardown(*provctx);
     *provctx = NULL;
-    OSSL_LIB_CTX_free(libctx);
     return 0;
 }
 
@@ -715,11 +704,9 @@ int OSSL_provider_init_int(const OSSL_CORE_HANDLE *handle,
 
     OSSL_syslog_info("[SMTC] SMTC module init\n");
 
-    if (!SELF_TEST_post(&fgbl->selftest_params, 0)) {
-        OSSL_TRACE(SMTC, "SELF_TEST_post failed\n");
-        ERR_raise(ERR_LIB_PROV, PROV_R_SELF_TEST_POST_FAILURE);
+    /* SELF_TEST_post reports authentication and self-test errors separately. */
+    if (!SELF_TEST_post(&fgbl->selftest_params, 0))
         goto err;
-    }
 
     pub_drbg = RAND_get0_public(libctx);
     if (pub_drbg == NULL)
@@ -753,6 +740,5 @@ err:
     BIO_meth_free(corebiometh);
     smtc_teardown(*provctx);
     *provctx = NULL;
-    OSSL_LIB_CTX_free(libctx);
     return 0;
 }
