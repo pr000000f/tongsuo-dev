@@ -628,7 +628,7 @@ int BP_R1CS_LINEAR_COMBINATION_sub(BP_R1CS_LINEAR_COMBINATION *lc,
         if ((item = BP_R1CS_LC_ITEM_dup(p)) == NULL)
             goto err;
 
-        BN_set_negative(item->scalar, 1);
+        BN_set_negative(item->scalar, !BN_is_negative(item->scalar));
 
         if (sk_BP_R1CS_LINEAR_COMBINATION_ITEM_push(lc->items, item) <= 0)
             goto err;
@@ -657,7 +657,7 @@ int BP_R1CS_LINEAR_COMBINATION_neg(BP_R1CS_LINEAR_COMBINATION *lc)
         if (item == NULL || item->scalar == NULL)
             goto err;
 
-        BN_set_negative(item->scalar, 1);
+        BN_set_negative(item->scalar, !BN_is_negative(item->scalar));
     }
 
     ret = 1;
@@ -736,7 +736,7 @@ int BP_R1CS_LINEAR_COMBINATION_sub_bn(BP_R1CS_LINEAR_COMBINATION *lc,
     if (!(scalar = BN_dup(value)))
         return 0;
 
-    BN_set_negative(scalar, 1);
+    BN_set_negative(scalar, !BN_is_negative(scalar));
 
     ret = BP_R1CS_LINEAR_COMBINATION_add_bn(lc, scalar);
 

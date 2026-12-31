@@ -18,6 +18,7 @@
 
 DEFINE_STACK_OF(EC_POINT)
 DEFINE_STACK_OF(BIGNUM)
+DEFINE_STACK_OF(BP_R1CS_LINEAR_COMBINATION_ITEM)
 
 typedef struct bp_r1cs_example_linaer_combinations_st {
     BP_R1CS_LINEAR_COMBINATION *a1;
@@ -1755,6 +1756,101 @@ static int test_r1cs_proof_decode_err_no_double_free(void)
     return ret;
 }
 
+static int check_r1cs_coeff(const BP_R1CS_LINEAR_COMBINATION *lc, int idx,
+                            int expected)
+{
+    const BP_R1CS_LC_ITEM *item =
+        sk_BP_R1CS_LINEAR_COMBINATION_ITEM_value(lc->items, idx);
+    BN_ULONG magnitude = (BN_ULONG)(expected < 0 ? -expected : expected);
+
+    return TEST_ptr(item) && TEST_ptr(item->scalar)
+        && TEST_BN_abs_eq_word(item->scalar, magnitude)
+        && TEST_int_eq(BN_is_negative(item->scalar), expected < 0);
+}
+
+/* Subtracting a difference must flip both signs in the copied terms. */
+static int test_r1cs_nested_sub(void)
+{
+    BP_R1CS_LINEAR_COMBINATION *a = NULL, *b = NULL, *c = NULL;
+    BIGNUM *n = BN_new();
+    int ret = 0;
+
+    if (!TEST_ptr(n) || !TEST_true(BN_set_word(n, 3))
+            || !TEST_ptr(a = BP_R1CS_LINEAR_COMBINATION_new_from_param(NULL, n))
+            || !TEST_true(BN_one(n))
+            || !TEST_ptr(b = BP_R1CS_LINEAR_COMBINATION_new_from_param(NULL, n))
+            || !TEST_true(BN_set_word(n, 2))
+            || !TEST_ptr(c = BP_R1CS_LINEAR_COMBINATION_new_from_param(NULL, n)))
+        goto end;
+
+    /* 3 - (1 - 2) = 3 - 1 + 2. The right operand stays 1 - 2. */
+    ret = TEST_true(BP_R1CS_LINEAR_COMBINATION_sub(b, c))
+          && TEST_true(BP_R1CS_LINEAR_COMBINATION_sub(a, b))
+          && check_r1cs_coeff(a, 0, 3)
+          && check_r1cs_coeff(a, 1, -1)
+          && check_r1cs_coeff(a, 2, 2)
+          && check_r1cs_coeff(b, 0, 1)
+          && check_r1cs_coeff(b, 1, -2);
+ end:
+    BP_R1CS_LINEAR_COMBINATION_free(a);
+    BP_R1CS_LINEAR_COMBINATION_free(b);
+    BP_R1CS_LINEAR_COMBINATION_free(c);
+    BN_free(n);
+    return ret;
+}
+
+static int test_r1cs_neg(void)
+{
+    BP_R1CS_LINEAR_COMBINATION *lc = BP_R1CS_LINEAR_COMBINATION_new();
+    BIGNUM *n = BN_new();
+    int ret = 0;
+
+    if (!TEST_ptr(lc) || !TEST_ptr(n)
+            || !TEST_true(BP_R1CS_LINEAR_COMBINATION_add_bn(lc, n))
+            || !TEST_true(BP_R1CS_LINEAR_COMBINATION_add_bn(lc, BN_value_one()))
+            || !TEST_true(BN_set_word(n, 2)))
+        goto end;
+    BN_set_negative(n, 1);
+    ret = TEST_true(BP_R1CS_LINEAR_COMBINATION_add_bn(lc, n))
+          && TEST_true(BP_R1CS_LINEAR_COMBINATION_neg(lc))
+          && check_r1cs_coeff(lc, 0, 0)
+          && check_r1cs_coeff(lc, 1, -1)
+          && check_r1cs_coeff(lc, 2, 2)
+          && TEST_true(BP_R1CS_LINEAR_COMBINATION_neg(lc))
+          && check_r1cs_coeff(lc, 0, 0)
+          && check_r1cs_coeff(lc, 1, 1)
+          && check_r1cs_coeff(lc, 2, -2);
+ end:
+    BP_R1CS_LINEAR_COMBINATION_free(lc);
+    BN_free(n);
+    return ret;
+}
+
+static int test_r1cs_sub_bn(void)
+{
+    BP_R1CS_LINEAR_COMBINATION *lc = BP_R1CS_LINEAR_COMBINATION_new();
+    BIGNUM *n = BN_new();
+    int ret = 0;
+
+    if (!TEST_ptr(lc) || !TEST_ptr(n)
+            || !TEST_true(BP_R1CS_LINEAR_COMBINATION_sub_bn(lc, n))
+            || !TEST_true(BN_set_word(n, 7))
+            || !TEST_true(BP_R1CS_LINEAR_COMBINATION_sub_bn(lc, n))
+            || !TEST_BN_eq_word(n, 7))
+        goto end;
+    BN_set_negative(n, 1);
+    ret = TEST_true(BP_R1CS_LINEAR_COMBINATION_sub_bn(lc, n))
+          && check_r1cs_coeff(lc, 0, 0)
+          && check_r1cs_coeff(lc, 1, -7)
+          && check_r1cs_coeff(lc, 2, 7)
+          && TEST_true(BN_is_negative(n))
+          && TEST_BN_abs_eq_word(n, 7);
+ end:
+    BP_R1CS_LINEAR_COMBINATION_free(lc);
+    BN_free(n);
+    return ret;
+}
+
 int setup_tests(void)
 {
     ADD_TEST(range_proof_tests);
@@ -1764,6 +1860,9 @@ int setup_tests(void)
     ADD_TEST(test_witness_decode_rejects_long_varname);
     ADD_TEST(test_r1cs_prove_short_r0_no_overflow);
     ADD_TEST(test_r1cs_proof_decode_err_no_double_free);
+    ADD_TEST(test_r1cs_nested_sub);
+    ADD_TEST(test_r1cs_neg);
+    ADD_TEST(test_r1cs_sub_bn);
     ADD_TEST(r1cs_range_tests);
     ADD_TEST(r1cs_proof_test1_should_ok);
     ADD_TEST(r1cs_proof_test1_should_failed);
