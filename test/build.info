@@ -1358,6 +1358,16 @@ IF[{- !$disabled{tests} -}]
     DEPEND[smtc_rand_self_test]=../libcrypto ../providers/libsmtc.a libtestutil.a
 
     IF[{- !$disabled{'smtc-debug'} -}]
+      PROGRAMS{noinst}=smtc_entropy_test
+      SOURCE[smtc_entropy_test]=smtc_entropy_test.c
+      DEFINE[smtc_entropy_test]=SMTC_MODULE
+      INCLUDE[smtc_entropy_test]=.. ../include ../apps/include \
+                                 ../providers/common/include \
+                                 ../providers/implementations/include \
+                                 ../providers/fips/include
+      DEPEND[smtc_entropy_test]=../libcrypto.a libtestutil.a
+      DEPEND[smtc_entropy_test.o]=../providers/implementations/rands/smtc_rng.c
+
       PROGRAMS{noinst}=smtc_auth_test
       SOURCE[smtc_auth_test]=smtc_auth_test.c
       INCLUDE[smtc_auth_test]=.. ../include ../apps/include

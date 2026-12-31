@@ -8,8 +8,7 @@
 
 use strict;
 use warnings;
-use OpenSSL::Test;
-use OpenSSL::Test::Simple;
+use OpenSSL::Test qw/:DEFAULT srctop_file/;
 use OpenSSL::Test::Utils;
 
 setup("test_smtc_rand_self_test");
@@ -17,4 +16,10 @@ setup("test_smtc_rand_self_test");
 plan skip_all => "SMTC is not supported by this Tongsuo build"
     if disabled("smtc");
 
-simple_test("test_smtc_rand_self_test", "smtc_rand_self_test");
+plan tests => disabled("smtc-debug") ? 1 : 2;
+ok(run(test(["smtc_rand_self_test"])), "SMTC statistical self-tests");
+
+unless (disabled("smtc-debug")) {
+    local $ENV{OPENSSL_CONF} = srctop_file("test", "smtc.cnf");
+    ok(run(test(["smtc_entropy_test"])), "SMTC entropy collection");
+}

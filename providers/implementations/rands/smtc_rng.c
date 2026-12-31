@@ -12,7 +12,9 @@
  */
 
 #include <string.h>
+#include <openssl/err.h>
 #include <openssl/evp.h>
+#include <openssl/proverr.h>
 #include <openssl/core_dispatch.h>
 #include <openssl/params.h>
 #include <openssl/self_test.h>
@@ -146,14 +148,13 @@ size_t ossl_smtc_get_entropy(PROV_DRBG *drbg, unsigned char **pout, int entropy,
                              int prediction_resistance)
 {
     unsigned char buf[CRNGT_BUFSIZ];
-    int crng_test_pass = 1;
     OSSL_CALLBACK *stcb = NULL;
     void *stcbarg = NULL;
     unsigned char *ent, *entp, *entbuf;
     unsigned char *p = NULL;
     OSSL_SELF_TEST *st = NULL;
     size_t bytes_needed;
-    size_t r = 0, s, t, n;
+    size_t r = 0, s, t, n = 0;
 
     OSSL_LIB_CTX *libctx = ossl_prov_ctx_get0_libctx(drbg->provctx);
     SMTC_CRNG_TEST_GLOBAL *crngt_glob = ossl_lib_ctx_get_data(
@@ -195,28 +196,27 @@ size_t ossl_smtc_get_entropy(PROV_DRBG *drbg, unsigned char **pout, int entropy,
 
         n = ossl_prov_get_entropy(drbg->provctx, &p, 0, CRNGT_BUFSIZ,
                                   CRNGT_BUFSIZ);
-        if (n == CRNGT_BUFSIZ) {
-            if (OSSL_SELF_TEST_oncorrupt_byte(st, p))
-                memset(p, 0, n);
-
-            if (!smtc_rng_repeat_count_test(crngt_glob, p, n)) {
-                ossl_set_error_state(OSSL_SELF_TEST_TYPE_CRNG);
-                crng_test_pass = 0;
-                goto err;
-            }
-
-            if (!sm3_df(crngt_glob->md_ctx, entbuf, CRNGT_BUFSIZ, p,
-                        CRNGT_BUFSIZ))
-                goto err;
-
-            ossl_prov_cleanup_entropy(drbg->provctx, p, n);
-        }
-
-        if (n != 0) {
-            ossl_prov_cleanup_entropy(drbg->provctx, p, n);
-            p = NULL;
+        if (n != CRNGT_BUFSIZ) {
+            if (n != 0)
+                ERR_raise_data(ERR_LIB_PROV, PROV_R_ERROR_RETRIEVING_ENTROPY,
+                               "expected %d bytes, got %zu", CRNGT_BUFSIZ, n);
             goto err;
         }
+
+        if (OSSL_SELF_TEST_oncorrupt_byte(st, p))
+            memset(p, 0, n);
+
+        if (!smtc_rng_repeat_count_test(crngt_glob, p, n)) {
+            ossl_set_error_state(OSSL_SELF_TEST_TYPE_CRNG);
+            goto err;
+        }
+
+        if (!sm3_df(crngt_glob->md_ctx, entbuf, CRNGT_BUFSIZ, p,
+                    CRNGT_BUFSIZ))
+            goto err;
+
+        ossl_prov_cleanup_entropy(drbg->provctx, p, n);
+        p = NULL;
 
         if (t < CRNGT_BUFSIZ)
             memcpy(entp, buf, t);
@@ -229,7 +229,9 @@ size_t ossl_smtc_get_entropy(PROV_DRBG *drbg, unsigned char **pout, int entropy,
     ent = NULL;
 
  err:
-    OSSL_SELF_TEST_onend(st, crng_test_pass);
+    if (p != NULL && n != 0)
+        ossl_prov_cleanup_entropy(drbg->provctx, p, n);
+    OSSL_SELF_TEST_onend(st, r != 0);
     OSSL_SELF_TEST_free(st);
     OPENSSL_secure_clear_free(ent, bytes_needed);
 
