@@ -13,8 +13,6 @@
 #include <ctype.h>
 #include "apps.h"
 #include "progs.h"
-#include <stdio.h>
-#include <math.h>
 #include <openssl/bio.h>
 #include <openssl/core_names.h>
 #include <openssl/err.h>
@@ -23,6 +21,7 @@
 #include <openssl/provider.h>
 #include <openssl/crypto.h>
 #include <openssl/sm3.h>
+#include "internal/e_os.h"
 #include "internal/smtc_names.h"
 #include "../providers/smtc/smtckey.h"
 
@@ -36,6 +35,7 @@ typedef struct {
     const char *module_path;
     char *sig;
     const char *kek;
+    int allow_default_password;
     const char *eng;
     const char *syslog;
     char *key;
@@ -59,6 +59,7 @@ typedef enum OPTION_choice {
     OPT_STATUS,
     OPT_INSTALL,
     OPT_KEK,
+    OPT_ALLOW_DEFAULT_PASSWORD,
     OPT_ENGINE,
     OPT_PASS,
     OPT_OUT,
@@ -80,6 +81,8 @@ const OPTIONS mod_options[] = {
     {"provider_name", OPT_PROV_NAME, 's', "Provider name"},
     {"pass", OPT_PASS, '-', "Setup password"},
     {"kek", OPT_KEK, 's', "The key for encrypting HMAC key"},
+    {"allow_default_password", OPT_ALLOW_DEFAULT_PASSWORD, '-',
+     "Allow the compiled SMTC password for migration during install"},
     {"engine", OPT_ENGINE, 's', "Use the engine e, possibly a hardware device"},
 #ifndef OPENSSL_NO_SMTC_DEBUG
     {"no_verify", OPT_NO_VERIFY, '-', "Do not verify the integrity of the software"},
@@ -130,6 +133,8 @@ static int setup_password(EVP_PKEY *kek, unsigned char *auth_salt,
     unsigned char *enc_key = NULL;
     size_t outlen;
 
+    if (kek == NULL)
+        goto end;
     if (EVP_read_pw_string_min(passwd, 8, sizeof(passwd) - 1,
                                "Setup password: ", 1) != 0)
         goto end;
@@ -147,35 +152,79 @@ static int setup_password(EVP_PKEY *kek, unsigned char *auth_salt,
                           10000, EVP_sm3(), SMTC_AUTH_KEY_LEN, key) != 1)
         goto end;
 
-    if (kek) {
-        ctx = EVP_PKEY_CTX_new(kek, NULL);
-        if (ctx == NULL)
-            goto end;
+    ctx = EVP_PKEY_CTX_new(kek, NULL);
+    if (ctx == NULL || EVP_PKEY_encrypt_init(ctx) != 1
+            || EVP_PKEY_encrypt(ctx, NULL, &outlen, key, sizeof(key)) != 1
+            || (enc_key = OPENSSL_malloc(outlen)) == NULL
+            || EVP_PKEY_encrypt(ctx, enc_key, &outlen, key, sizeof(key)) != 1)
+        goto end;
 
-        if (EVP_PKEY_encrypt_init(ctx) != 1)
-            goto end;
-
-        if (EVP_PKEY_encrypt(ctx, NULL, &outlen, key, SMTC_AUTH_KEY_LEN) != 1)
-            goto end;
-
-        enc_key = OPENSSL_malloc(outlen);
-
-        if (EVP_PKEY_encrypt(ctx, enc_key, &outlen, key, SMTC_AUTH_KEY_LEN) != 1
-            ) {
-            BIO_printf(bio_err, "Failed to encrypt auth key\n");
-            goto end;
-        }
-
-        *auth_key = enc_key;
-        enc_key = NULL;
-        *auth_key_len = outlen;
-    }
-
+    *auth_key = enc_key;
+    enc_key = NULL;
+    *auth_key_len = outlen;
     ok = 1;
-    OSSL_syslog_info("Setup password success\n");
 end:
+    OPENSSL_cleanse(passwd, sizeof(passwd));
+    OPENSSL_cleanse(key, sizeof(key));
     EVP_PKEY_CTX_free(ctx);
     OPENSSL_free(enc_key);
+    return ok;
+}
+
+/*
+ * The module reads at most BUFSIZE - 1 bytes. Never replace an existing KEK
+ * when attaching a key to a configuration that did not previously have one.
+ */
+static int install_kek(const char *source, const char *dest)
+{
+    BIO *in = NULL, *out = NULL;
+    unsigned char *key = NULL, *current = NULL;
+    size_t len = 0, current_len = 0;
+    int ok = 0;
+
+    in = bio_open_default(source, 'r', FORMAT_BINARY);
+    if (in == NULL)
+        goto end;
+    if (!bio_to_mem(&key, &len, BUFSIZE - 1, in) || len == 0) {
+        BIO_printf(bio_err, "SMTC KEK file must contain 1 to %d bytes\n",
+                   BUFSIZE - 1);
+        goto end;
+    }
+    if (app_access(dest, 0) == 0) {
+        out = bio_open_default(dest, 'r', FORMAT_BINARY);
+        ok = out != NULL
+             && bio_to_mem(&current, &current_len, BUFSIZE - 1, out)
+             && len == current_len && CRYPTO_memcmp(key, current, len) == 0;
+        if (!ok)
+            BIO_printf(bio_err, "Refusing to replace an existing SMTC KEK\n");
+        goto end;
+    }
+
+#ifndef OPENSSL_NO_POSIX_IO
+    {
+        int flags = O_WRONLY | O_CREAT | O_EXCL;
+        int fd;
+
+# ifdef O_BINARY
+        flags |= O_BINARY;
+# endif
+        fd = open(dest, flags, 0600);
+        if (fd < 0)
+            goto end;
+        out = BIO_new_fd(fd, BIO_CLOSE);
+        if (out == NULL)
+            close(fd);
+    }
+#else
+    out = bio_open_owner(dest, FORMAT_BINARY, 1);
+#endif
+    ok = out != NULL && BIO_write(out, key, (int)len) == (int)len
+         && BIO_flush(out) > 0;
+end:
+    OPENSSL_clear_free(current, current_len);
+    OPENSSL_clear_free(key, len);
+    BIO_free(in);
+    BIO_free(out);
     return ok;
 }
 
@@ -203,6 +252,11 @@ static int write_config_smtc_section(BIO *out, SMTC_CONF *sc)
                       sc->module_path) <= 0
         || BIO_printf(out, "%s = %s\n", OSSL_PROV_SMTC_PARAM_MODULE_SIG,
                       sc->sig) <= 0)
+        goto end;
+
+    if (sc->allow_default_password
+            && BIO_printf(out, "%s = 1\n",
+                          OSSL_PROV_SMTC_PARAM_ALLOW_DEFAULT_PASSWORD) <= 0)
         goto end;
 
     if (sc->kek && BIO_printf(out, "%s = %s\n", OSSL_PROV_SMTC_PARAM_AUTH_KEK,
@@ -264,8 +318,15 @@ static CONF *generate_config_and_load(const char *prov_name, SMTC_CONF *sc)
     if (conf == NULL)
         goto end;
 
-    if (CONF_modules_load(conf, NULL, 0) <= 0)
+    if (OSSL_PROVIDER_available(app_get0_libctx(), prov_name)) {
+        BIO_printf(bio_err, "Install requires a fresh SMTC context\n");
         goto end;
+    }
+    if (CONF_modules_load(conf, NULL, 0) <= 0
+            || !OSSL_PROVIDER_available(app_get0_libctx(), prov_name)) {
+        BIO_printf(bio_err, "SMTC activation failed\n");
+        goto end;
+    }
     BIO_free(mem_bio);
     return conf;
 end:
@@ -281,9 +342,8 @@ int mod_main(int argc, char **argv)
     unsigned char *sig = NULL, *auth_key = NULL;
     const char *sigfile = NULL, *kek_file = NULL;
     OPTION_CHOICE o;
-    unsigned char buf[BUFSIZE];
-    int self_test = 0, get_status = 0, status = 0;
-    BIO *module_bio = NULL, *fout = NULL, *kek_bio = NULL;
+    int self_test = 0, get_status = 0, status = 0, no_auth = 0;
+    BIO *fout = NULL;
 #ifndef OPENSSL_NO_ATF_SLIBCE
     const char *eng_name = "atf_slibce";
 #else
@@ -301,7 +361,7 @@ int mod_main(int argc, char **argv)
     size_t auth_key_len;
     OSSL_PROVIDER *prov = NULL;
 #ifndef OPENSSL_NO_SMTC_DEBUG
-    int no_verify = 0, no_auth = 0, no_rand_poweron_test = 0;
+    int no_verify = 0, no_rand_poweron_test = 0;
 #endif
 
     memset(&sc, 0, sizeof(sc));
@@ -347,6 +407,9 @@ opthelp:
         case OPT_OUT:
             conf_file = opt_arg();
             break;
+        case OPT_ALLOW_DEFAULT_PASSWORD:
+            sc.allow_default_password = 1;
+            break;
         case OPT_KEK:
             kek_file = opt_arg();
             break;
@@ -369,8 +432,23 @@ opthelp:
     }
 
     argc = opt_num_rest();
-    if (argc != 0)
+    if (argc != 0 || ((install || pass) && (reset || self_test || get_status))
+            || (install && pass))
         goto opthelp;
+    if (sc.allow_default_password && (!install || no_auth)) {
+        BIO_printf(bio_err, "-allow_default_password requires an authenticated "
+                   "installation\n");
+        goto end;
+    }
+    if ((install || pass)
+            && (strcmp(conf_file, auth_kek) == 0
+                || (kek_file != NULL && strcmp(conf_file, kek_file) == 0)))
+        goto opthelp;
+    if (install && !no_auth && !sc.allow_default_password) {
+        BIO_printf(bio_err, "SMTC enrollment required. Legacy installation "
+                   "requires explicit -allow_default_password\n");
+        goto end;
+    }
 
     if (reset || self_test || get_status) {
         prov = OSSL_PROVIDER_load(app_get0_libctx(), "smtc");
@@ -442,67 +520,25 @@ opthelp:
         if (sc.module_path == NULL)
             goto opthelp;
 
-        if (kek_file) {
-            kek_bio = bio_open_default(kek_file, 'r', FORMAT_TEXT);
-            if (kek_bio == NULL) {
-                BIO_printf(bio_err, "Failed to open file %s\n", kek_file);
-                goto end;
-            }
-
-            fout = bio_open_default(auth_kek, 'w', FORMAT_TEXT);
-            if (fout == NULL) {
-                BIO_printf(bio_err, "Failed to open file %s\n", auth_kek);
-                goto end;
-            }
-
-            while (BIO_pending(kek_bio) || !BIO_eof(kek_bio)) {
-                ret = BIO_read(kek_bio, buf, BUFSIZE);
-
-                if (ret < 0) {
-                    BIO_printf(bio_err, "Read Error in '%s'\n", kek_file);
-                    ERR_print_errors(bio_err);
-                    goto end;
-                }
-                if (ret == 0)
-                    break;
-
-                if (BIO_write(fout, buf, ret) != ret) {
-                    BIO_printf(bio_err, "Write Error in '%s'\n", auth_kek);
-                    ERR_print_errors(bio_err);
-                    goto end;
-                }
-            }
-
+        if (kek_file != NULL)
             sc.kek = auth_kek;
-        }
-
         conf = generate_config_and_load(prov_name, &sc);
         if (conf == NULL)
             goto end;
-
-        fout = bio_open_default(conf_file, 'w', FORMAT_TEXT);
-        if (fout == NULL) {
-            BIO_printf(bio_err, "Failed to open file\n");
-            goto end;
-        }
-        if (!write_config_smtc_section(fout, &sc))
-            goto end;
-
-        BIO_printf(bio_err, "INSTALL PASSED\n");
-
-        ok = 1;
-        goto end;
     }
 
     if (pass) {
+        int migrating = 0, have_key = 0, have_salt = 0;
+        STACK_OF(CONF_VALUE) *sect;
+
         conf = NCONF_new(NCONF_default());
 
-        if (NCONF_load(conf, conf_file, &eline) != 1) {
+        if (conf == NULL || NCONF_load(conf, conf_file, &eline) != 1) {
             BIO_printf(bio_err, "Failed to load config file %s\n", conf_file);
             goto end;
         }
 
-        STACK_OF(CONF_VALUE) *sect = NCONF_get_section(conf, sec_name);
+        sect = NCONF_get_section(conf, sec_name);
         for (i = 0; i < sk_CONF_VALUE_num(sect); i++) {
             CONF_VALUE *cv = sk_CONF_VALUE_value(sect, i);
 
@@ -510,8 +546,15 @@ opthelp:
                 sc.module_path = cv->value;
             else if (strcmp(cv->name, OSSL_PROV_SMTC_PARAM_MODULE_SIG) == 0)
                 sc.sig = cv->value;
+            else if (strcmp(cv->name, OSSL_PROV_SMTC_PARAM_AUTH_KEY) == 0)
+                have_key = 1;
+            else if (strcmp(cv->name, OSSL_PROV_SMTC_PARAM_AUTH_SALT) == 0)
+                have_salt = 1;
             else if (strcmp(cv->name, OSSL_PROV_SMTC_PARAM_AUTH_KEK) == 0)
                 sc.kek = cv->value;
+            else if (strcmp(cv->name,
+                            OSSL_PROV_SMTC_PARAM_ALLOW_DEFAULT_PASSWORD) == 0)
+                migrating = strcmp(cv->value, "1") == 0;
             else if (strcmp(cv->name, OSSL_PROV_SMTC_PARAM_ENGINE) == 0)
                 sc.eng = cv->value;
             else if (strcmp(cv->name, OSSL_PROV_SMTC_PARAM_SYSLOG) == 0)
@@ -521,6 +564,30 @@ opthelp:
                 sc.rand_poweron_test = cv->value;
         }
 
+        if (!OSSL_PROVIDER_available(app_get0_libctx(), "smtc")) {
+            BIO_printf(bio_err, "SMTC configuration is not active\n");
+            goto end;
+        }
+        if (migrating ? (have_key || have_salt) : (!have_key || !have_salt)) {
+            BIO_printf(bio_err, "Inconsistent SMTC authentication settings\n");
+            goto end;
+        }
+        if (kek_file != NULL) {
+            if (!migrating || sc.kek != NULL) {
+                BIO_printf(bio_err, "Cannot replace an existing SMTC KEK\n");
+                goto end;
+            }
+            sc.kek = kek_file;
+        }
+        if (sc.kek == NULL || *sc.kek == '\0') {
+            BIO_printf(bio_err, "Missing auth-kek. Supply -kek for migration\n");
+            goto end;
+        }
+        if (sc.module_path == NULL || sc.sig == NULL
+                || strcmp(sc.kek, conf_file) == 0) {
+            BIO_printf(bio_err, "Invalid SMTC configuration\n");
+            goto end;
+        }
         if (sc.eng) {
             engine = ENGINE_by_id(sc.eng);
             if (engine == NULL) {
@@ -546,6 +613,19 @@ opthelp:
         sc.salt = OPENSSL_buf2hexstr(auth_salt, sizeof(auth_salt));
         if (sc.salt == NULL)
             goto end;
+        /* Only the new authentication material survives a password change. */
+        sc.allow_default_password = 0;
+    }
+
+    if (install || pass) {
+        /* Copy the key only after authentication succeeds. */
+        if (kek_file != NULL) {
+            if (!install_kek(kek_file, auth_kek)) {
+                BIO_printf(bio_err, "Failed to install SMTC KEK\n");
+                goto end;
+            }
+            sc.kek = auth_kek;
+        }
 
         fout = bio_open_default(conf_file, 'w', FORMAT_TEXT);
         if (fout == NULL) {
@@ -553,10 +633,14 @@ opthelp:
             goto end;
         }
 
-        if (!write_config_smtc_section(fout, &sc)) {
+        if (!write_config_smtc_section(fout, &sc) || BIO_flush(fout) <= 0) {
             BIO_printf(bio_err, "Failed to write config file %s\n", conf_file);
             goto end;
         }
+        if (install)
+            BIO_printf(bio_err, "INSTALL PASSED\n");
+        else
+            OSSL_syslog_info("Setup password success\n");
     }
 
     ok = 1;
@@ -586,8 +670,6 @@ cleanup:
     OPENSSL_free(sc.key);
     OPENSSL_free(sc.salt);
     BIO_free(fout);
-    BIO_free(module_bio);
-    BIO_free(kek_bio);
 
     if (conf != NULL) {
         NCONF_free(conf);

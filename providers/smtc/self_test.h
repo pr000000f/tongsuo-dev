@@ -22,6 +22,7 @@ typedef struct self_test_post_params_st {
     const char *module_sig;                 /* Signature of module */
     const char *auth_key;                   /* key of HMAC, PBKDF(password, salt) */
     const char *auth_salt;                  /* Salt of PBKDF */
+    const char *allow_default_password;      /* explicit migration opt-in */
     const char *kek;                        /* key for encrypting HMAC key */
     const char *eng;                        /* Engine ID */
     const char *syslog;                     /* syslog switch */

@@ -279,16 +279,16 @@ end:
     return ok;
 }
 
-static int verify_password(OSSL_LIB_CTX *libctx, const char *conf_key,
-                           const char *conf_salt, const char *kek_file,
-                           const char *eng)
+static int verify_password(const SELF_TEST_POST_PARAMS *st)
 {
+    const char *conf_key = st->auth_key, *conf_salt = st->auth_salt;
+    const char *kek_file = st->kek, *eng = st->eng;
     int ok = 0;
     time_t ts;
     unsigned char buf[128];
     unsigned char *mac_key = NULL, *salt = NULL;
     long mac_key_len, salt_len;
-    char passphrase[SMTC_PASSWD_LEN];
+    char passphrase[SMTC_PASSWD_LEN + 1];
     unsigned char key[SMTC_AUTH_KEY_LEN];
     unsigned char mkey[SMTC_AUTH_KEY_LEN];
     int buflen, keklen;
@@ -302,11 +302,19 @@ static int verify_password(OSSL_LIB_CTX *libctx, const char *conf_key,
     unsigned char kekbuf[4096];
 
     if (conf_key == NULL && conf_salt == NULL) {
-        if (EVP_read_pw_string(passphrase, sizeof(passphrase),
-                               "Enter password: ", 0) != 0)
+        if (st->allow_default_password == NULL
+                || strcmp(st->allow_default_password, "1") != 0)
+            goto end;
+        OSSL_syslog_notice("[SMTC] Default password mode, run mod -pass\n");
+        if (EVP_read_pw_string(passphrase, sizeof(passphrase) - 1,
+                               "WARNING: SMTC default password mode. "
+                               "Run mod -pass to migrate.\nEnter password: ",
+                               0) != 0)
             goto end;
 
-        if (memcmp(passphrase, smtc_passwd, sizeof(smtc_passwd)) != 0) {
+        if (strlen(passphrase) != sizeof(smtc_passwd)
+                || CRYPTO_memcmp(passphrase, smtc_passwd,
+                                 sizeof(smtc_passwd)) != 0) {
             OSSL_TRACE(SMTC, "Incorrect password\n");
             goto end;
         }
@@ -315,7 +323,7 @@ static int verify_password(OSSL_LIB_CTX *libctx, const char *conf_key,
         goto end;
     }
 
-    if (conf_key == NULL || conf_salt == NULL)
+    if (conf_key == NULL || conf_salt == NULL || kek_file == NULL)
         goto end;
 
     mac_key = OPENSSL_hexstr2buf(conf_key, &mac_key_len);
@@ -328,8 +336,8 @@ static int verify_password(OSSL_LIB_CTX *libctx, const char *conf_key,
 
     ts = time(NULL);
 
-    if (EVP_read_pw_string(passphrase, sizeof(passphrase), "Enter password: ",
-        0) != 0)
+    if (EVP_read_pw_string(passphrase, sizeof(passphrase) - 1,
+                           "Enter password: ", 0) != 0)
         goto end;
 
     if (PKCS5_PBKDF2_HMAC(passphrase, strlen(passphrase), salt, salt_len,
@@ -414,6 +422,10 @@ end:
         OSSL_syslog_info("[SMTC] Admin login success\n");
     }
     EVP_PKEY_CTX_free(ctx);
+    OPENSSL_cleanse(passphrase, sizeof(passphrase));
+    OPENSSL_cleanse(key, sizeof(key));
+    OPENSSL_cleanse(mkey, sizeof(mkey));
+    OPENSSL_cleanse(kekbuf, sizeof(kekbuf));
     OPENSSL_free(mac_key);
     OPENSSL_free(salt);
     ENGINE_free(engine);
@@ -655,11 +667,10 @@ int SELF_TEST_post(SELF_TEST_POST_PARAMS *st, int on_demand_test)
     }
 
 #ifndef OPENSSL_NO_SMTC_DEBUG
-    if (st->verify_pass == NULL || atoi(st->verify_pass) != 0)
+    if (st->verify_pass == NULL || strcmp(st->verify_pass, "0") != 0)
 #endif
     if (loclstate == SMTC_STATE_SELFTEST_WHILE_IN_INIT) {
-        if (!verify_password(st->libctx, st->auth_key, st->auth_salt, st->kek,
-                             st->eng)) {
+        if (!verify_password(st)) {
             ERR_raise(ERR_LIB_PROV, PROV_R_INCORRECT_PASSWORD);
             goto end;
         }

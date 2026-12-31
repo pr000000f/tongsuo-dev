@@ -1356,6 +1356,13 @@ IF[{- !$disabled{tests} -}]
     SOURCE[smtc_rand_self_test]=smtc_rand_self_test.c
     INCLUDE[smtc_rand_self_test]=.. ../include ../apps/include
     DEPEND[smtc_rand_self_test]=../libcrypto ../providers/libsmtc.a libtestutil.a
+
+    IF[{- !$disabled{'smtc-debug'} -}]
+      PROGRAMS{noinst}=smtc_auth_test
+      SOURCE[smtc_auth_test]=smtc_auth_test.c
+      INCLUDE[smtc_auth_test]=.. ../include ../apps/include
+      DEPEND[smtc_auth_test]=../libcrypto libtestutil.a
+    ENDIF
   ENDIF
 ENDIF
 

@@ -18,6 +18,7 @@
 # define OSSL_PROV_SMTC_PARAM_AUTH_KEY              "auth-key"
 # define OSSL_PROV_SMTC_PARAM_AUTH_SALT             "auth-salt"
 # define OSSL_PROV_SMTC_PARAM_AUTH_KEK              "auth-kek"
+# define OSSL_PROV_SMTC_PARAM_ALLOW_DEFAULT_PASSWORD "allow-default-password"
 # define OSSL_PROV_SMTC_PARAM_ENGINE                "engine"
 # define OSSL_PROV_SMTC_PARAM_SYSLOG                "syslog"
 # define OSSL_PROV_SMTC_PARAM_RNG_POWERON_TEST      "rng-poweron-test"

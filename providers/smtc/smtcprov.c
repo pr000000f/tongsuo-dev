@@ -91,7 +91,10 @@ static const OSSL_PARAM smtc_param_types[] = {
 
 static int smtc_get_params_from_core(SMTC_GLOBAL *fgbl)
 {
+    /* 11 parameters, up to two debug parameters, and the terminator. */
     OSSL_PARAM core_params[14], *p = core_params;
+    const SELF_TEST_POST_PARAMS *st = &fgbl->selftest_params;
+    const char *legacy;
 
     *p++ = OSSL_PARAM_construct_utf8_ptr(
             OSSL_PROV_SMTC_PARAM_MODULE_PATH,
@@ -113,6 +116,10 @@ static int smtc_get_params_from_core(SMTC_GLOBAL *fgbl)
             OSSL_PROV_SMTC_PARAM_AUTH_KEK,
             (char **)&fgbl->selftest_params.kek,
             sizeof(fgbl->selftest_params.kek));
+    *p++ = OSSL_PARAM_construct_utf8_ptr(
+            OSSL_PROV_SMTC_PARAM_ALLOW_DEFAULT_PASSWORD,
+            (char **)&fgbl->selftest_params.allow_default_password,
+            sizeof(fgbl->selftest_params.allow_default_password));
     *p++ = OSSL_PARAM_construct_utf8_ptr(
             OSSL_PROV_SMTC_PARAM_ENGINE,
             (char **)&fgbl->selftest_params.eng,
@@ -150,7 +157,35 @@ static int smtc_get_params_from_core(SMTC_GLOBAL *fgbl)
         return 0;
     }
 
+    legacy = st->allow_default_password;
+    if (legacy != NULL && strcmp(legacy, "0") != 0 && strcmp(legacy, "1") != 0)
+        goto invalid;
+#ifndef OPENSSL_NO_SMTC_DEBUG
+    if (st->verify_pass != NULL && strcmp(st->verify_pass, "0") == 0) {
+        if (legacy != NULL && strcmp(legacy, "1") == 0)
+            goto invalid;
+        return 1;
+    }
+#endif
+    if (legacy != NULL && strcmp(legacy, "1") == 0) {
+        /* A partial or existing enrollment must never select the default. */
+        if (st->auth_key != NULL || st->auth_salt != NULL
+                || (st->kek != NULL && *st->kek == '\0'))
+            goto invalid;
+        return 1;
+    }
+    if (st->auth_key == NULL || *st->auth_key == '\0'
+            || st->auth_salt == NULL || *st->auth_salt == '\0'
+            || st->kek == NULL || *st->kek == '\0') {
+        ERR_raise_data(ERR_LIB_PROV, PROV_R_MISSING_CONFIG_DATA,
+                       "SMTC requires auth-key, auth-salt and auth-kek");
+        return 0;
+    }
     return 1;
+invalid:
+    ERR_raise_data(ERR_LIB_PROV, PROV_R_INVALID_CONFIG_DATA,
+                   "Invalid or conflicting SMTC default password policy");
+    return 0;
 }
 
 static const OSSL_PARAM *smtc_gettable_params(void *provctx)
