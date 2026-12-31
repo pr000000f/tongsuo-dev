@@ -404,7 +404,7 @@ static int bitmap_is_inuse(uint64_t *pu64, int32_t index)
 static int self_test_sign_with_sdf(const ST_KAT_SIGN *t, OSSL_SELF_TEST *st,
                                    OSSL_LIB_CTX *libctx)
 {
-    int ok = 0;
+    int ok = 0, created = 0;
     void *hDeviceHandle = NULL;
     void *hSessionHandle = NULL;
     sdfe_login_arg_t login_arg;
@@ -441,10 +441,12 @@ static int self_test_sign_with_sdf(const ST_KAT_SIGN *t, OSSL_SELF_TEST *st,
     if (SDFE_LoginUsr(hSessionHandle, &login_arg) != OSSL_SDR_OK)
         goto end;
 
+    asym.area = SDFE_ASYM_KEY_AREA_SIGN;
+    asym.type = SDFE_ASYM_KEY_TYPE_SM2;
     bitmap.start = 0;
     bitmap.cnt = SDFE_BITMAP_U64_MAX_CNT;
-    if (SDFE_BitmapAsymKey(hSessionHandle, SDFE_ASYM_KEY_AREA_ENC,
-                           SDFE_ASYM_KEY_TYPE_SM2, &bitmap) != OSSL_SDR_OK)
+    if (SDFE_BitmapAsymKey(hSessionHandle, asym.area, asym.type, &bitmap)
+            != OSSL_SDR_OK)
         goto end;
 
     cnt = bitmap.cnt << 6;
@@ -458,9 +460,7 @@ static int self_test_sign_with_sdf(const ST_KAT_SIGN *t, OSSL_SELF_TEST *st,
     if (index < 0)
         goto end;
 
-    asym.area = SDFE_ASYM_KEY_AREA_SIGN;
     asym.index = index;
-    asym.type = SDFE_ASYM_KEY_TYPE_SM2;
     asym.privkey_bits = 256;
     asym.privkey_len = asym.privkey_bits >> 3;
     asym.pubkey_bits = 256;
@@ -485,6 +485,7 @@ static int self_test_sign_with_sdf(const ST_KAT_SIGN *t, OSSL_SELF_TEST *st,
 
     if (SDFE_ImportECCKey(hSessionHandle, &asym, NULL) != OSSL_SDR_OK)
         goto end;
+    created = 1;
 
     if (TSAPI_SDF_GetPrivateKeyAccessRight(hSessionHandle, index, NULL, 0)
             != OSSL_SDR_OK)
@@ -497,7 +498,10 @@ static int self_test_sign_with_sdf(const ST_KAT_SIGN *t, OSSL_SELF_TEST *st,
 
     ok = 1;
 end:
-    (void)SDFE_DelECCKey(hSessionHandle, asym.area, index);
+    if (created
+            && SDFE_DelECCKey(hSessionHandle, asym.area, asym.index)
+               != OSSL_SDR_OK)
+        ok = 0;
     TSAPI_SDF_CloseSession(hSessionHandle);
     TSAPI_SDF_CloseDevice(hDeviceHandle);
     OSSL_SELF_TEST_onend(st, ok);

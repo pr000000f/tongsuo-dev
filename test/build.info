@@ -1339,6 +1339,18 @@ IF[{- !$disabled{tests} -}]
     DEPEND[bnmeth_test]=../libcrypto ../libssl libtestutil.a
   ENDIF
 
+  # The included SMTC self-test vectors cover SM2, SM3 and SM4.
+  IF[{- !$disabled{sm2} && !$disabled{sm3} && !$disabled{sm4} -}]
+    PROGRAMS{noinst}=smtc_sdf_test
+    SOURCE[smtc_sdf_test]=smtc_sdf_test.c
+    INCLUDE[smtc_sdf_test]=smtc_sdf_mock .. ../include ../apps/include \
+                           ../providers/common/include ../providers/fips/include
+    DEPEND[smtc_sdf_test]=../libcrypto libtestutil.a
+    DEPEND[smtc_sdf_test.o]=../providers/smtc/self_test_kats.c \
+                            ../providers/smtc/self_test_data.inc \
+                            smtc_sdf_mock/sdfe_api.h
+  ENDIF
+
   IF[{- !$disabled{'smtc'} -}]
     PROGRAMS{noinst}=smtc_rand_self_test
     SOURCE[smtc_rand_self_test]=smtc_rand_self_test.c
